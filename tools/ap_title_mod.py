@@ -8,6 +8,7 @@ Writes <data>/mods/Archipelago/romfs/:
 Needs oead and Pillow.
 """
 import io
+import math
 import os
 import struct
 import sys
@@ -19,7 +20,14 @@ TITLE = "Super Mario 3D World Archipelago"
 LOGO_TEX = (1404, 960)  # the logo texture (SKPTitleLogo), found by its size
 O_CENTER, EMBLEM = (1088, 308), 158  # the hole of MARIO's O in the 1404x960 logo texture, emblem size
 OUTLINE = (47, 41, 44, 255)  # the logo's own dark outline
-SLANT = 9  # degrees: the logo's lines rise to the right (3D WORLD's bottom edge, measured)
+SLANT = 9  # degrees: the logo's lines rise to the right (3D WORLD's bottom edge, measured) while its upright
+# edges stay vertical (MARIO's I): a vertical shear, not a rotation
+
+
+def slant(img):
+    k = math.tan(math.radians(SLANT))
+    lift = math.ceil(k * img.width)
+    return img.transform((img.width, img.height + lift), Image.AFFINE, (1, 0, 0, k, 1, -lift), Image.BICUBIC)
 # the Archipelago circles, recoloured with the logo's letter colours (sampled from the texture)
 AP_COLOURS = {(201, 115, 126): (232, 42, 28), (117, 194, 117): (67, 206, 28), (238, 227, 145): (255, 209, 0),
               (120, 126, 189): (81, 151, 222), (202, 148, 194): (250, 250, 250), (217, 160, 125): (255, 150, 0)}
@@ -151,7 +159,7 @@ def ap_emblem(icon):
                 src = min(AP_COLOURS, key=lambda c: (c[0] - r) ** 2 + (c[1] - g) ** 2 + (c[2] - b) ** 2)
                 px[x, y] = AP_COLOURS[src] + (a,)
     layer.alpha_composite(icon, (pad, pad))
-    return emboss(layer, depth=3).rotate(SLANT, Image.BICUBIC, expand=True)
+    return slant(emboss(layer, depth=3))
 
 
 def wordmark(width):
@@ -181,7 +189,7 @@ def wordmark(width):
     bot = ImageChops.subtract(a, ImageChops.offset(a, 0, -5)).filter(ImageFilter.GaussianBlur(1.5))
     out.paste((215, 110, 0), mask=bot.point(lambda v: v * 0.7))
     art = out.resize((width, round(out.height * width / out.width)), Image.LANCZOS)
-    return art.rotate(SLANT, Image.BICUBIC, expand=True)
+    return slant(art)
 
 
 def additions(icon):
