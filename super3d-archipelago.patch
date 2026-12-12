@@ -11,7 +11,7 @@ index c60796a..92b5aca 100644
      runtime/src/profile_image.cpp
      runtime/src/hle_ro.cpp
 diff --git a/games/super3d/game.cpp b/games/super3d/game.cpp
-index 089a181..709132a 100644
+index 089a181..4c5a083 100644
 --- a/games/super3d/game.cpp
 +++ b/games/super3d/game.cpp
 @@ -1,4 +1,4 @@
@@ -95,18 +95,18 @@ index 089a181..709132a 100644
 +    g_orig_chara_owner(c);
 +}
 +
-+// 0x41eeb0: the checkpoint flag (0x2b73e0, on touch) sets the restart point here. One flag per course: its check is
-+// course * stride + 3. Course id from the game data (+0x9c), set at course start.
-+constexpr uint64_t kSetCheckpoint = 0x41eeb0;
-+Fn g_orig_set_checkpoint = nullptr;
++// Checkpoint flags. Super Mario 3D World's flag (receiveMsg 0x1f4910) calls 0x443750 from 0x1f4c84 only when a
++// player touches it, just before it turns to its "taken" nerve. (Bowser's Fury's flag, 0x2b73e0, is another class.)
++// One flag per course: its check is course * stride + 3 (course id: game data +0x9c).
++constexpr uint64_t kFlagTouched = 0x443750, kFlagTouchedFrom = 0x1f4c88;
++Fn g_orig_flag_touched = nullptr;
 +
-+void hook_set_checkpoint(CPU& c) {
-+    const uint64_t from = c.x[30] - g_main_base;
-+    if (from >= 0x2b73e0 && from < 0x2b7800 && g_game_data) {
++void hook_flag_touched(CPU& c) {
++    if (c.x[30] - g_main_base == kFlagTouchedFrom && g_game_data) {
 +        const int course = ld<int32_t>(g_game_data + 0x9c);
 +        if (course > 0) archipelago::check_course_location(course, 3);
 +    }
-+    g_orig_set_checkpoint(c);
++    g_orig_flag_touched(c);
 +}
 +
  void hook_calc_total_green_star_num(CPU& c) {
@@ -188,23 +188,23 @@ index 089a181..709132a 100644
 +    const bool ok_chara = chara_code &&
 +                          install_hook(lm, kCharaOwner, &hook_chara_owner, g_orig_chara_owner) &&
 +                          install_hook(lm, kWheelCount, &hook_wheel_count, g_orig_wheel_count);
-+    const bool ok_cp = ld<uint32_t>(g_main_base + kSetCheckpoint + 0x10) == 0xf9401815u &&  // ldr x21, [x0, #0x30]
-+                       install_hook(lm, kSetCheckpoint, &hook_set_checkpoint, g_orig_set_checkpoint);
++    const bool ok_cp = ld<uint32_t>(g_main_base + kFlagTouchedFrom - 4) == 0x94093ab3u &&  // bl #0x443750
++                       install_hook(lm, kFlagTouched, &hook_flag_touched, g_orig_flag_touched);
 +    log("archipelago: checkpoint hook %s", ok_cp ? "on" : "off");
 +    log("archipelago: character wheel hooks %s", ok_chara ? "on" : chara_code ? "failed" : "off (other game version)");
      const uint64_t gs_off = find_get_green_star_num_off();
      const bool ok_gs = gs_off && install_hook(lm, gs_off, &hook_get_green_star_num, g_orig_get_green_star_num);
      const uint64_t gs_tot_off = find_calc_total_green_star_num_off();
 diff --git a/recomp/emit.py b/recomp/emit.py
-index 61030bc..795490f 100644
+index 61030bc..adcf9c1 100644
 --- a/recomp/emit.py
 +++ b/recomp/emit.py
 @@ -40,6 +40,10 @@ SYSREG_FPSR = 0xDA21
  SYSREG_NZCV = 0xDA10
  
  
-+# character wheel: who has character i (0x4260b0), how many characters the wheel has (0x417b00); set checkpoint (0x41eeb0)
-+HOOKABLE = {0x4260B0, 0x417B00, 0x41EEB0}
++# character wheel: who has character i (0x4260b0), how many characters the wheel has (0x417b00); checkpoint flag touched (0x443750)
++HOOKABLE = {0x4260B0, 0x417B00, 0x443750}
 +
 +
  class Unhandled(Exception):
