@@ -1,0 +1,1213 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index c60796a..92b5aca 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -247,6 +247,7 @@ set(NX_RUNTIME_SOURCES
+     runtime/src/svc_friends.cpp
+     runtime/src/svc_ssl.cpp
+     runtime/src/nextendo_client.cpp
++    runtime/src/archipelago.cpp
+     runtime/src/user_profiles.cpp
+     runtime/src/profile_image.cpp
+     runtime/src/hle_ro.cpp
+diff --git a/games/super3d/game.cpp b/games/super3d/game.cpp
+index 089a181..8858224 100644
+--- a/games/super3d/game.cpp
++++ b/games/super3d/game.cpp
+@@ -1,4 +1,4 @@
+-// Super Mario 3D World + Bowser's Fury (010028600EBDA000, 1.0.0 / 1.2.1): game-specific hooks for Super3D.
++﻿// Super Mario 3D World + Bowser's Fury (010028600EBDA000, 1.0.0 / 1.2.1): game-specific hooks for Super3D.
+ //
+ // High-FPS support (90 / 120 / 144 / 240 FPS) without changing game speed or physics:
+ // SM3DW's EAD Tokyo `al::` / `sead::` engine is fixed-timestep 60 Hz. Rather than speeding up the
+@@ -14,6 +14,7 @@
+ #include <nx/gamelib.h>
+ #include <nx/module.h>
+ #include <nx/runtime.h>
++#include "archipelago.h"
+ #include "overlay/overlay.h"
+ #include "platform.h"
+ 
+@@ -1177,7 +1178,75 @@ void hook_get_green_star_num(CPU& c) {
+     if (g_orig_get_green_star_num) g_orig_get_green_star_num(c);
+ }
+ 
++// Archipelago world locks. The game-data object (x0 of calc_total_green_star_num) holds the current course id at +0x9c
++// (read in courses: 3 in Mount Beanpole, 11 in Chargin' Chuck Blockade), and at +8 the stage data holder, whose +0x38
++// is the stage list manager, whose +0 is the parsed StageList.byml: +0x10 course count, +0x18 the 0x40-byte StageInfo
++// array (+0 world, counted from 1, +8 CourseId). A course of a world not unlocked yet is left at once through the
++// pause menu (archipelago::kick_out, from hook_timer_nrv_countdown).
++// The game's own GreenStarLock (StageInfo +0x10) is only checked by the star-gate blocks on the map, not on entry.
++uint64_t g_game_data = 0;
++std::vector<int8_t> g_course_world;  // course id -> world index, read once from the stage list
++
++int course_world(int course) {
++    if (g_course_world.empty() && g_game_data) {
++        auto close_to = [](uint64_t p) {  // a heap pointer sits near the object that holds it
++            return p && (p > g_game_data ? p - g_game_data : g_game_data - p) < 0x100000000ull;
++        };
++        const uint64_t holder = ld<uint64_t>(g_game_data + 8);
++        const uint64_t mgr = close_to(holder) ? ld<uint64_t>(holder + 0x38) : 0;
++        const uint64_t list = close_to(mgr) ? ld<uint64_t>(mgr) : 0;
++        const int32_t count = close_to(list) ? ld<int32_t>(list + 0x10) : 0;
++        const uint64_t info = close_to(list) ? ld<uint64_t>(list + 0x18) : 0;
++        // the layout as read from 1.2.2: Super Bell Hill first (world 0, course 1, 3 green stars)
++        if (count > 100 && count < 300 && close_to(info) && ld<int32_t>(info + 8) == 1 && ld<int32_t>(info + 0xc) == 3) {
++            for (int32_t i = 0; i < count; ++i) {
++                const int32_t id = ld<int32_t>(info + uint64_t(i) * 0x40 + 8);
++                if (id < 0 || id > 1000) continue;
++                if (size_t(id) >= g_course_world.size()) g_course_world.resize(size_t(id) + 1, -1);
++                g_course_world[size_t(id)] = int8_t(ld<int32_t>(info + uint64_t(i) * 0x40) - 1);  // the list counts worlds from 1
++            }
++            log("archipelago: %d courses mapped to worlds", count);
++        } else {
++            log("archipelago: stage list not where expected (count %d), world locks off", count);
++            g_course_world.assign(1, -1);
++        }
++    }
++    return course > 0 && size_t(course) < g_course_world.size() ? g_course_world[size_t(course)] : -1;
++}
++
++// Archipelago characters, on the character wheel (game code 1.2.2; both functions are called through nx::call because
++// the game-code build lists them as hookable, game-build/recomp/emit.py HOOKABLE).
++// 0x417b00: how many characters the wheel offers (4, or 5 once Rosalina is playable): all 5 while playing a seed.
++// 0x4260b0(x0, character, x2): which player has that character (-1: nobody). Called from the wheel (0x182000-0x18c000)
++// for a character not received yet, it answers "taken", so the wheel leaves the character out and can't land on it.
++constexpr uint64_t kWheelCount = 0x417b00, kCharaOwner = 0x4260b0;
++Fn g_orig_wheel_count = nullptr, g_orig_chara_owner = nullptr;
++
++void hook_wheel_count(CPU& c) {
++    if (archipelago::seed_loaded()) {
++        c.x[0] = 5;
++        return;
++    }
++    g_orig_wheel_count(c);
++}
++
++void hook_chara_owner(CPU& c) {
++    const uint64_t from = c.x[30] - g_main_base;
++    const int character = int32_t(c.x[1]);
++    if (from >= 0x182000 && from < 0x18c000 && !(c.x[2] & 1) && character >= 0 && character < 5 &&
++        !archipelago::character_allowed(character)) {
++        c.x[0] = 3;  // "player 4 has it"
++        return;
++    }
++    g_orig_chara_owner(c);
++}
++
+ void hook_calc_total_green_star_num(CPU& c) {
++    g_game_data = c.x[0];
++    if (const int ap = archipelago::green_star_items(); ap >= 0) {  // Archipelago: gates count Green Star items
++        c.x[0] = uint64_t(ap);
++        return;
++    }
+     if (overlay::cheat_max_green_stars()) {
+         c.x[0] = 380;
+         return;
+@@ -1656,19 +1725,44 @@ void hook_player_actor_movement(CPU& c) {
+     g_orig_player_actor_movement(c);
+ }
+ 
++uint64_t g_player_data = 0;  // the PlayerData the life getter last saw (for the 1-Down trap)
++
+ void hook_timer_nrv_countdown(CPU& c) {
+-    if (overlay::cheat_inf_time()) {
+-        const uint64_t keeper = c.x[1];
+-        const uint64_t actor = keeper ? ld<uint64_t>(keeper) : 0;
+-        const uint64_t timer = actor ? ld<uint64_t>(actor + 0x138) : 0;
+-        if (timer) {
+-            st<int32_t>(timer + 0x38, ld<int32_t>(timer + 0x38) + 1);
++    const uint64_t keeper = c.x[1];
++    const uint64_t actor = keeper ? ld<uint64_t>(keeper) : 0;
++    const uint64_t timer = actor ? ld<uint64_t>(actor + 0x138) : 0;
++    if (overlay::cheat_inf_time() && timer) st<int32_t>(timer + 0x38, ld<int32_t>(timer + 0x38) + 1);
++    // Archipelago: the course timer is the lever. A linked death runs it out; a timer trap halves it.
++    // (only while a course with a timer is running: a death or trap waits there until then)
++    if (const int lives = g_player_data ? archipelago::take_extra_lives() : 0; lives > 0)
++        st<int32_t>(g_player_data + 0x80, std::min(ld<int32_t>(g_player_data + 0x80) + lives, 1110));
++    // Archipelago: a course of a world not unlocked yet is left through the pause menu, pressed for the player
++    // (only while the course clock runs: the hook keeps running in the pause menu, where the presses must not restart)
++    static int32_t last_clock = INT32_MIN;
++    const int32_t clock = timer ? ld<int32_t>(timer + 0x38) : INT32_MIN;
++    const bool clock_running = clock != last_clock;
++    last_clock = clock;
++    if (g_game_data && timer && clock_running) {
++        const int world = course_world(ld<int32_t>(g_game_data + 0x9c));
++        const int open = archipelago::worlds_unlocked();
++        if (world >= 0 && open >= 0 && world >= open) archipelago::kick_out(world);
++    }
++    if (timer) {
++        if (archipelago::take_death()) st<int32_t>(timer + 0x38, 1);
++        switch (archipelago::take_trap()) {
++            case archipelago::Trap::Timer: st<int32_t>(timer + 0x38, std::max(ld<int32_t>(timer + 0x38) / 2, 2)); break;
++            case archipelago::Trap::OneDown:
++                if (g_player_data && ld<int32_t>(g_player_data + 0x80) > 1)
++                    st<int32_t>(g_player_data + 0x80, ld<int32_t>(g_player_data + 0x80) - 1);
++                break;
++            case archipelago::Trap::None: break;
+         }
+     }
+     if (g_orig_timer_nrv_countdown) g_orig_timer_nrv_countdown(c);
+ }
+ 
+ void hook_player_data_get_life(CPU& c) {
++    if (c.x[0]) g_player_data = c.x[0];
+     if (overlay::cheat_999_lives()) {
+         const uint64_t self = c.x[0];
+         if (self) {
+@@ -1682,6 +1776,7 @@ void hook_player_data_get_life(CPU& c) {
+ }
+ 
+ void hook_player_data_add_life(CPU& c) {
++    if (int32_t(c.x[1]) < 0) archipelago::report_death("lost a life");  // a life is only taken on a death
+     if (overlay::cheat_999_lives()) {
+         const uint64_t self = c.x[0];
+         if (self) {
+@@ -1820,6 +1915,14 @@ void install_high_fps_hooks() {
+         install_hook(lm, g_off->player_data_get_life, &hook_player_data_get_life, g_orig_player_data_get_life);
+     const bool ok_lf2 =
+         install_hook(lm, g_off->player_data_add_life, &hook_player_data_add_life, g_orig_player_data_add_life);
++    // Archipelago character wheel hooks: only where the code is the 1.2.2 code they were read from
++    const bool chara_code = ld<uint32_t>(g_main_base + kCharaOwner) == 0xf81d0ff5u &&
++                            ld<uint32_t>(g_main_base + kCharaOwner + 0x18) == 0x71001435u &&
++                            ld<uint32_t>(g_main_base + kWheelCount + 0x10) == 0x321e03e8u;  // mov w8, #4
++    const bool ok_chara = chara_code &&
++                          install_hook(lm, kCharaOwner, &hook_chara_owner, g_orig_chara_owner) &&
++                          install_hook(lm, kWheelCount, &hook_wheel_count, g_orig_wheel_count);
++    log("archipelago: character wheel hooks %s", ok_chara ? "on" : chara_code ? "failed" : "off (other game version)");
+     const uint64_t gs_off = find_get_green_star_num_off();
+     const bool ok_gs = gs_off && install_hook(lm, gs_off, &hook_get_green_star_num, g_orig_get_green_star_num);
+     const uint64_t gs_tot_off = find_calc_total_green_star_num_off();
+diff --git a/recomp/emit.py b/recomp/emit.py
+index 61030bc..b67ff07 100644
+--- a/recomp/emit.py
++++ b/recomp/emit.py
+@@ -40,6 +40,10 @@ SYSREG_FPSR = 0xDA21
+ SYSREG_NZCV = 0xDA10
+ 
+ 
++# character wheel: who has character i (0x4260b0), how many characters the wheel has (0x417b00)
++HOOKABLE = {0x4260B0, 0x417B00}
++
++
+ class Unhandled(Exception):
+     pass
+ 
+@@ -125,7 +129,9 @@ class Emitter(ExtOps, VecLdSt, IntOps, FpOps, NeonOps, NeonWideOps):
+         self.m = an.module
+         self.cs = capstone.Cs(capstone.CS_ARCH_ARM64, capstone.CS_MODE_ARM)
+         self.cs.detail = True
+-        self.entries = {f.start for f in an.functions}
++        # Functions the runtime hooks (Archipelago): calls to them always go through nx::call, so the runtime's table
++        # entry can replace them like any virtual target. Module-relative offsets, game main only (1.2.2).
++        self.entries = {f.start for f in an.functions} - (HOOKABLE if prefix == "main" else set())
+         self.prefix = prefix
+         # Debug: NX_TRACE_SP=0xADDR,... logs SP after every instruction that changes it in those functions.
+         import os
+diff --git a/runtime/src/archipelago.cpp b/runtime/src/archipelago.cpp
+new file mode 100644
+index 0000000..3e8a163
+--- /dev/null
++++ b/runtime/src/archipelago.cpp
+@@ -0,0 +1,865 @@
++// Archipelago client: WinHTTP WebSocket on a worker thread, a small JSON reader, and the menu tab / in-game feed.
++// Protocol: github.com/ArchipelagoMW/Archipelago/blob/main/docs/network%20protocol.md
++#include "archipelago.h"
++
++#include <nx/runtime.h>
++
++#include <algorithm>
++#include <atomic>
++#include <cctype>
++#include <chrono>
++#include <cstdio>
++#include <cstring>
++#include <deque>
++#include <filesystem>
++#include <fstream>
++#include <map>
++#include <memory>
++#include <mutex>
++#include <set>
++#include <thread>
++#include <vector>
++
++#include "imgui.h"
++#include "overlay/overlay_ui.h"
++#include "platform.h"
++
++#if defined(_WIN32)
++#include <windows.h>
++#include <winhttp.h>
++#endif
++
++namespace nx::archipelago {
++
++namespace ui = nx::overlay::ui;
++
++// ---- a small JSON reader (what the AP server sends: objects, arrays, strings, numbers, bools, null) ----
++struct Json {
++    enum Type { Null, Bool, Num, Str, Arr, Obj } t = Null;
++    double n = 0;
++    bool b = false;
++    std::string s;
++    std::vector<Json> a;
++    std::map<std::string, Json> o;
++    const Json& operator[](const char* k) const {
++        static const Json none;
++        auto it = o.find(k);
++        return it == o.end() ? none : it->second;
++    }
++    int64_t i() const { return int64_t(n); }
++};
++
++namespace {
++
++void skip_ws(const char*& p) {
++    while (*p == ' ' || *p == '\n' || *p == '\r' || *p == '\t') ++p;
++}
++
++void put_utf8(std::string& out, uint32_t cp) {
++    if (cp < 0x80) out += char(cp);
++    else if (cp < 0x800) out += char(0xC0 | (cp >> 6)), out += char(0x80 | (cp & 0x3F));
++    else if (cp < 0x10000) out += char(0xE0 | (cp >> 12)), out += char(0x80 | ((cp >> 6) & 0x3F)), out += char(0x80 | (cp & 0x3F));
++    else out += char(0xF0 | (cp >> 18)), out += char(0x80 | ((cp >> 12) & 0x3F)), out += char(0x80 | ((cp >> 6) & 0x3F)),
++        out += char(0x80 | (cp & 0x3F));
++}
++
++bool parse(const char*& p, Json& v, int depth = 0) {
++    if (depth > 64) return false;
++    skip_ws(p);
++    if (*p == '{') {
++        v.t = Json::Obj, ++p, skip_ws(p);
++        if (*p == '}') return ++p, true;
++        for (;;) {
++            Json key;
++            skip_ws(p);
++            if (*p != '"' || !parse(p, key, depth + 1)) return false;
++            skip_ws(p);
++            if (*p++ != ':') return false;
++            if (!parse(p, v.o[key.s], depth + 1)) return false;
++            skip_ws(p);
++            if (*p == ',') { ++p; continue; }
++            if (*p == '}') return ++p, true;
++            return false;
++        }
++    }
++    if (*p == '[') {
++        v.t = Json::Arr, ++p, skip_ws(p);
++        if (*p == ']') return ++p, true;
++        for (;;) {
++            v.a.emplace_back();
++            if (!parse(p, v.a.back(), depth + 1)) return false;
++            skip_ws(p);
++            if (*p == ',') { ++p; continue; }
++            if (*p == ']') return ++p, true;
++            return false;
++        }
++    }
++    if (*p == '"') {
++        v.t = Json::Str, ++p;
++        while (*p && *p != '"') {
++            if (*p != '\\') { v.s += *p++; continue; }
++            ++p;
++            switch (*p) {
++                case 'n': v.s += '\n'; break;
++                case 't': v.s += '\t'; break;
++                case 'r': break;
++                case 'b': case 'f': break;
++                case 'u': {
++                    uint32_t cp = uint32_t(std::strtoul(std::string(p + 1, 4).c_str(), nullptr, 16));
++                    p += 4;
++                    if (cp >= 0xD800 && cp < 0xDC00 && p[1] == '\\' && p[2] == 'u') {  // surrogate pair
++                        const uint32_t lo = uint32_t(std::strtoul(std::string(p + 3, 4).c_str(), nullptr, 16));
++                        cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00), p += 6;
++                    }
++                    put_utf8(v.s, cp);
++                    break;
++                }
++                case 0: return false;
++                default: v.s += *p;
++            }
++            ++p;
++        }
++        if (*p != '"') return false;
++        return ++p, true;
++    }
++    if (!std::strncmp(p, "true", 4)) return v.t = Json::Bool, v.b = true, p += 4, true;
++    if (!std::strncmp(p, "false", 5)) return v.t = Json::Bool, p += 5, true;
++    if (!std::strncmp(p, "null", 4)) return p += 4, true;
++    char* end = nullptr;
++    v.n = std::strtod(p, &end);
++    if (end == p) return false;
++    v.t = Json::Num, p = end;
++    return true;
++}
++
++std::string quote(const std::string& s) {
++    std::string out = "\"";
++    for (unsigned char ch : s) {
++        if (ch == '"' || ch == '\\') out += '\\', out += char(ch);
++        else if (ch == '\n') out += "\\n";
++        else if (ch < 0x20) { char b[8]; std::snprintf(b, sizeof b, "\\u%04x", ch); out += b; }
++        else out += char(ch);
++    }
++    return out + "\"";
++}
++
++// ---- state (g_mu guards everything below) ----
++struct Segment {
++    std::string text;
++    ImU32 colour;  // 0: the theme's text colour
++};
++struct Line {
++    std::vector<Segment> segs;
++    uint64_t at_ns;
++};
++
++std::mutex g_mu;
++std::atomic<State> g_state{State::Disconnected};
++std::deque<Line> g_log;
++std::vector<Item> g_items;          // everything received, in the server's order
++std::set<int64_t> g_checked;        // locations the server knows we checked
++std::vector<int64_t> g_pending;     // checked here, not yet sent
++int g_slot = -1, g_team = 0;
++std::map<int, std::string> g_player_names, g_player_games;
++std::map<std::string, std::map<int64_t, std::string>> g_item_names, g_location_names;  // per game
++std::string g_server = "archipelago.gg:38281", g_slot_name, g_password;
++bool g_loaded = false;
++bool g_death_link = false, g_trap_link = false;  // from slot_data
++bool g_death_pending = false, g_link_kill = false;  // g_link_kill: the next death is the one we caused
++std::deque<Trap> g_traps;
++std::string g_seed;
++int g_applied = -1;  // the last received item index applied (kept per seed, so traps don't repeat on reconnect)
++std::set<int64_t> g_slot_locations;  // every location of this slot (missing + checked), from Connected
++int g_goal = 0;
++int64_t g_loc_base = 3800000, g_loc_stride = 64;
++int g_lives_pending = 0;
++bool g_seed_loaded = false;  // a seed's items are known (stays after a disconnect, until another seed)
++std::thread g_scan_thread;  // reads the save for checks while connected
++std::thread g_thread;
++std::atomic<bool> g_stop{false};
++#if defined(_WIN32)
++HINTERNET g_ws = nullptr;
++std::mutex g_send_mu;
++#endif
++void stop_thread();
++struct Joiner {  // the worker must end before the program does (a joinable std::thread at exit terminates)
++    ~Joiner() { stop_thread(); }
++} g_joiner;
++
++constexpr ImU32 kGold = IM_COL32(250, 210, 80, 255), kMagenta = IM_COL32(238, 0, 238, 255),
++                kProg = IM_COL32(175, 153, 239, 255), kUseful = IM_COL32(109, 139, 232, 255),
++                kTrap = IM_COL32(250, 128, 114, 255), kFiller = IM_COL32(0, 238, 238, 255),
++                kLoc = IM_COL32(0, 255, 127, 255), kErr = IM_COL32(255, 90, 90, 255),
++                kSys = IM_COL32(150, 150, 170, 255);
++
++void add_line(std::vector<Segment> segs) {  // (g_mu held)
++    g_log.push_back({std::move(segs), plat::monotonic_ns()});
++    while (g_log.size() > 300) g_log.pop_front();
++}
++void add_text(const std::string& text, ImU32 colour) {  // (g_mu held)
++    add_line({{text, colour}});
++}
++
++std::string ini_path() { return plat::data_root() + "/archipelago.ini"; }
++void load_ini() {  // (g_mu held) the last server and slot; the password is not kept
++    if (g_loaded) return;
++    g_loaded = true;
++    std::ifstream f(ini_path());
++    for (std::string l; std::getline(f, l);) {
++        if (l.rfind("server=", 0) == 0) g_server = l.substr(7);
++        else if (l.rfind("slot=", 0) == 0) g_slot_name = l.substr(5);
++    }
++}
++int load_applied(const std::string& seed) {  // (g_mu held)
++    std::ifstream f(ini_path() + ".applied");
++    std::string s;
++    int n = -1;
++    while (f >> s >> n)
++        if (s == seed) return n;
++    return -1;
++}
++void save_applied() {  // (g_mu held) one line per seed played
++    std::map<std::string, int> all;
++    {
++        std::ifstream f(ini_path() + ".applied");
++        std::string s;
++        int n;
++        while (f >> s >> n) all[s] = n;
++    }
++    all[g_seed] = g_applied;
++    std::ofstream f(ini_path() + ".applied", std::ios::trunc);
++    for (auto& [s, n] : all) f << s << " " << n << "\n";
++}
++void save_ini() {  // (g_mu held)
++    std::ofstream f(ini_path(), std::ios::trunc);
++    f << "server=" << g_server << "\nslot=" << g_slot_name << "\n";
++}
++
++std::string player_name(int slot) {
++    auto it = g_player_names.find(slot);
++    return it == g_player_names.end() ? "Player " + std::to_string(slot) : it->second;
++}
++std::string lookup(std::map<std::string, std::map<int64_t, std::string>>& table, int player, int64_t id,
++                   const char* fallback) {
++    auto& names = table[g_player_games[player]];
++    auto it = names.find(id);
++    return it == names.end() ? std::string(fallback) + " " + std::to_string(id) : it->second;
++}
++ImU32 item_colour(int flags) {
++    return flags & 1 ? kProg : flags & 2 ? kUseful : flags & 4 ? kTrap : kFiller;
++}
++
++// ---- the socket ----
++#if defined(_WIN32)
++std::wstring widen(const std::string& s) {
++    std::wstring w(size_t(MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), nullptr, 0)), L'\0');
++    MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), w.data(), int(w.size()));
++    return w;
++}
++
++void send_raw(const std::string& json) {
++    std::lock_guard lk(g_send_mu);
++    if (!g_ws) return;
++    WinHttpWebSocketSend(g_ws, WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE, (void*)json.data(), DWORD(json.size()));
++}
++
++// Opens the WebSocket; tls: wss://. Returns the handles, or null ones and a reason.
++bool open_socket(const std::string& host, int port, bool tls, HINTERNET& session, HINTERNET& conn, HINTERNET& ws,
++                 std::string& why) {
++    session = WinHttpOpen(L"Super3D-Archipelago/1.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME,
++                          WINHTTP_NO_PROXY_BYPASS, 0);
++    if (!session) return why = "WinHttpOpen failed", false;
++    WinHttpSetTimeouts(session, 5000, 5000, 5000, 0);  // no receive timeout: the server can be quiet for long
++    conn = WinHttpConnect(session, widen(host).c_str(), INTERNET_PORT(port), 0);
++    HINTERNET req = conn ? WinHttpOpenRequest(conn, L"GET", L"/", nullptr, WINHTTP_NO_REFERER,
++                                              WINHTTP_DEFAULT_ACCEPT_TYPES, tls ? WINHTTP_FLAG_SECURE : 0)
++                         : nullptr;
++    bool ok = req && WinHttpSetOption(req, WINHTTP_OPTION_UPGRADE_TO_WEB_SOCKET, nullptr, 0) &&
++              WinHttpSendRequest(req, WINHTTP_NO_ADDITIONAL_HEADERS, 0, nullptr, 0, 0, 0) &&
++              WinHttpReceiveResponse(req, nullptr);
++    if (ok) {
++        DWORD code = 0, len = sizeof code;
++        WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX,
++                            &code, &len, WINHTTP_NO_HEADER_INDEX);
++        ok = code == 101;
++    }
++    ws = ok ? WinHttpWebSocketCompleteUpgrade(req, 0) : nullptr;
++    if (!ws) why = "error " + std::to_string(GetLastError());
++    if (req) WinHttpCloseHandle(req);
++    return ws != nullptr;
++}
++#else
++void send_raw(const std::string&) {}  // shortcut: Windows only (WinHTTP); Linux needs a WebSocket of its own
++#endif
++
++// Checks from the save (save-mapping/MAP.md): course record at 0x12d9 + (id - 1) * 0x20: +0 state (bit 3: cleared),
++// +2 stamp, +8 best goal pole height (float, 1 = top), +0x14 green star bits. The game writes the file on its saves.
++constexpr size_t kRecords = 0x12d9, kRecordSize = 0x20;
++constexpr int kMaxCourse = 154;
++constexpr int kGoalCourse[2] = {114, 151};  // The Great Tower of Bowser Land, Champion's Road
++
++void scan_save(const std::string& path, bool& goal) {
++    std::ifstream f(path, std::ios::binary);
++    std::vector<uint8_t> d((std::istreambuf_iterator<char>(f)), {});
++    if (d.size() < kRecords + kMaxCourse * kRecordSize) return;
++    std::vector<int64_t> found;
++    for (int c = 1; c <= kMaxCourse; ++c) {
++        const uint8_t* r = d.data() + kRecords + (c - 1) * kRecordSize;
++        const int64_t base = g_loc_base + c * g_loc_stride;
++        if (r[0] & 8) found.push_back(base + 0);
++        float pole;
++        std::memcpy(&pole, r + 8, 4);
++        if (pole >= 0.999f) found.push_back(base + 1);
++        if (r[2]) found.push_back(base + 2);
++        uint32_t stars;
++        std::memcpy(&stars, r + 0x14, 4);
++        for (int n = 0; n < 32; ++n)
++            if (stars >> n & 1) found.push_back(base + 8 + n);
++        if (c == kGoalCourse[g_goal & 1] && (r[0] & 8)) goal = true;
++    }
++    for (int64_t id : found)
++        if (g_slot_locations.count(id)) check_location(id);
++}
++
++void scan_loop() {  // while connected: look at the save each second, read it when it changed
++    const std::string path = plat::data_root() + "/user/save/GameData.bin";
++    std::filesystem::file_time_type seen{};
++    bool goal_sent = false;
++    while (g_state == State::Connected && !g_stop) {
++        std::error_code ec;
++        const auto t = std::filesystem::last_write_time(path, ec);
++        if (!ec && t != seen) {
++            seen = t;
++            std::this_thread::sleep_for(std::chrono::milliseconds(300));  // let the write finish
++            bool goal = false;
++            scan_save(path, goal);
++            if (goal && !goal_sent) goal_complete(), goal_sent = true;
++        }
++        std::this_thread::sleep_for(std::chrono::seconds(1));
++    }
++}
++
++Trap trap_for(const std::string& name) {  // any game's trap name -> what this game can do
++    std::string n = name;
++    for (char& ch : n) ch = char(std::tolower((unsigned char)ch));
++    if (n.find("1-down") != std::string::npos || n.find("life") != std::string::npos ||
++        n.find("damage") != std::string::npos || n.find("bomb") != std::string::npos)
++        return Trap::OneDown;
++    return Trap::Timer;  // timer, slow, ice, stun... all eat time
++}
++
++double now_seconds() {
++    return double(std::chrono::duration_cast<std::chrono::milliseconds>(
++                      std::chrono::system_clock::now().time_since_epoch()).count()) / 1000.0;
++}
++
++void send_tags() {
++    std::string tags;
++    {
++        std::lock_guard lk(g_mu);
++        if (g_death_link) tags += "\"DeathLink\"";
++        if (g_trap_link) tags += std::string(tags.empty() ? "" : ",") + "\"TrapLink\"";
++    }
++    send_raw("[{\"cmd\":\"ConnectUpdate\",\"tags\":[" + tags + "]}]");
++}
++
++void send_connect() {
++    char uuid[32];
++    std::snprintf(uuid, sizeof uuid, "super3d-%08x", unsigned(plat::monotonic_ns() & 0xffffffff));
++    std::string slot, pass;
++    {
++        std::lock_guard lk(g_mu);
++        slot = g_slot_name, pass = g_password;
++    }
++    send_raw("[{\"cmd\":\"Connect\",\"game\":" + quote(kGameName) + ",\"name\":" + quote(slot) +
++             ",\"password\":" + quote(pass) + ",\"uuid\":" + quote(uuid) +
++             ",\"version\":{\"major\":0,\"minor\":6,\"build\":0,\"class\":\"Version\"},"
++             "\"items_handling\":7,\"tags\":[],\"slot_data\":true}]");
++}
++
++void send_pending() {
++    std::string ids;
++    {
++        std::lock_guard lk(g_mu);
++        for (int64_t id : g_pending) ids += (ids.empty() ? "" : ",") + std::to_string(id);
++        g_pending.clear();
++    }
++    if (!ids.empty()) send_raw("[{\"cmd\":\"LocationChecks\",\"locations\":[" + ids + "]}]");
++}
++
++void on_print(const Json& m) {  // PrintJSON: the parts, coloured as the AP text client does
++    std::vector<Segment> segs;
++    for (const Json& part : m["data"].a) {
++        const std::string& type = part["type"].s;
++        const std::string& text = part["text"].s;
++        if (type == "player_id") {
++            const int slot = int(std::strtol(text.c_str(), nullptr, 10));
++            segs.push_back({player_name(slot), slot == g_slot ? kMagenta : kGold});
++        } else if (type == "item_id") {
++            const int owner = int(part["player"].i());
++            segs.push_back({lookup(g_item_names, owner, std::strtoll(text.c_str(), nullptr, 10), "Item"),
++                            item_colour(int(part["flags"].i()))});
++        } else if (type == "location_id") {
++            const int owner = int(part["player"].i());
++            segs.push_back({lookup(g_location_names, owner, std::strtoll(text.c_str(), nullptr, 10), "Location"), kLoc});
++        } else {
++            segs.push_back({text, 0});
++        }
++    }
++    if (!segs.empty()) add_line(std::move(segs));
++}
++
++void handle(const Json& m) {
++    const std::string& cmd = m["cmd"].s;
++    if (cmd == "RoomInfo") {
++        {
++            std::lock_guard lk(g_mu);
++            g_seed = m["seed_name"].s;
++        }
++        std::string games;
++        for (const Json& g : m["games"].a) games += (games.empty() ? "" : ",") + quote(g.s);
++        send_raw("[{\"cmd\":\"GetDataPackage\",\"games\":[" + games + "]}]");
++        return;
++    }
++    std::vector<std::string> trap_out;  // TrapLink bounces to send once the lock is let go
++    struct Flush {
++        std::vector<std::string>& v;
++        ~Flush() {
++            for (const std::string& name : v)
++                send_raw("[{\"cmd\":\"Bounce\",\"tags\":[\"TrapLink\"],\"data\":{\"time\":" +
++                         std::to_string(now_seconds()) + ",\"source\":" + quote(g_slot_name) +
++                         ",\"trap_name\":" + quote(name) + "}}]");
++        }
++    } flush{trap_out};
++    std::unique_lock lk(g_mu);
++    if (cmd == "DataPackage") {
++        for (const auto& [game, data] : m["data"]["games"].o) {
++            for (const auto& [name, id] : data["item_name_to_id"].o) g_item_names[game][id.i()] = name;
++            for (const auto& [name, id] : data["location_name_to_id"].o) g_location_names[game][id.i()] = name;
++        }
++        lk.unlock();
++        send_connect();
++    } else if (cmd == "Connected") {
++        g_slot = int(m["slot"].i()), g_team = int(m["team"].i());
++        for (const Json& p : m["players"].a) g_player_names[int(p["slot"].i())] = p["alias"].s;
++        for (const auto& [k, info] : m["slot_info"].o) g_player_games[std::atoi(k.c_str())] = info["game"].s;
++        for (const Json& id : m["checked_locations"].a) g_checked.insert(id.i());
++        g_slot_locations.clear();
++        for (const char* key : {"missing_locations", "checked_locations"})
++            for (const Json& id : m[key].a) g_slot_locations.insert(id.i());
++        g_goal = int(m["slot_data"]["goal"].i());
++        if (m["slot_data"]["location_base"].i()) g_loc_base = m["slot_data"]["location_base"].i();
++        if (m["slot_data"]["location_stride"].i()) g_loc_stride = m["slot_data"]["location_stride"].i();
++        g_death_link = m["slot_data"]["death_link"].i() != 0;
++        g_trap_link = m["slot_data"]["trap_link"].i() != 0;
++        g_applied = load_applied(g_seed);
++        g_seed_loaded = true;
++        g_state = State::Connected;
++        if (g_death_link) add_text("DeathLink is on.", kTrap);
++        if (g_trap_link) add_text("TrapLink is on.", kTrap);
++        add_text("Connected as " + g_slot_name + ".", kLoc);
++        ui::notify("Archipelago: connected");
++        lk.unlock();
++        send_pending();
++        send_tags();
++        if (g_scan_thread.joinable()) g_scan_thread.join();
++        g_scan_thread = std::thread(scan_loop);
++    } else if (cmd == "ConnectionRefused") {
++        std::string errs;
++        for (const Json& e : m["errors"].a) errs += (errs.empty() ? "" : ", ") + e.s;
++        add_text("Connection refused: " + errs, kErr);
++        g_stop = true;
++    } else if (cmd == "Bounced") {
++        bool death = false, trap = false;
++        for (const Json& tag : m["tags"].a) death |= tag.s == "DeathLink", trap |= tag.s == "TrapLink";
++        const Json& d = m["data"];
++        if (d["source"].s == g_slot_name) return;  // our own
++        if (death && g_death_link) {
++            g_death_pending = true;
++            const std::string cause = d["cause"].s.empty() ? d["source"].s + " died." : d["cause"].s;
++            add_text("DeathLink: " + cause, kTrap);
++            ui::notify(("DeathLink: " + cause).c_str());
++        } else if (trap && g_trap_link) {
++            g_traps.push_back(trap_for(d["trap_name"].s));
++            add_text("TrapLink: " + d["source"].s + " sent " + d["trap_name"].s, kTrap);
++            ui::notify(("TrapLink: " + d["trap_name"].s).c_str());
++        }
++    } else if (cmd == "ReceivedItems") {
++        size_t index = size_t(m["index"].i());
++        if (index == 0) g_items.clear();  // the whole list again (on connecting)
++        for (const Json& it : m["items"].a) {
++            if (index < g_items.size()) { ++index; continue; }  // already have it
++            Item item{int(index++), it["item"].i(), lookup(g_item_names, g_slot, it["item"].i(), "Item")};
++            g_items.push_back(item);
++            if (item.index <= g_applied) continue;  // applied in an earlier session
++            g_applied = item.index;
++            if (item.id == g_loc_base + 400) g_lives_pending++;  // 1-Up Mushroom
++            if (int(it["flags"].i()) & 4) {  // a trap: here, and to everyone on TrapLink
++                g_traps.push_back(trap_for(item.name));
++                if (g_trap_link) trap_out.push_back(item.name);
++            }
++        }
++        save_applied();
++    } else if (cmd == "RoomUpdate") {
++        for (const Json& id : m["checked_locations"].a) g_checked.insert(id.i());
++        for (const Json& p : m["players"].a) g_player_names[int(p["slot"].i())] = p["alias"].s;
++    } else if (cmd == "PrintJSON") {
++        on_print(m);
++        // the items this slot gets or sends also show over the game
++        const std::string& type = m["type"].s;
++        if ((type == "ItemSend" || type == "Hint") && !g_log.empty()) {
++            const int recv = int(m["receiving"].i()), from = int(m["item"]["player"].i());
++            if (recv == g_slot || from == g_slot) {
++                std::string text;
++                for (const Segment& s : g_log.back().segs) text += s.text;
++                ui::notify(text.c_str());
++            }
++        }
++    }
++}
++
++#if defined(_WIN32)
++void run(std::string host, int port) {
++    HINTERNET session = nullptr, conn = nullptr, ws = nullptr;
++    std::string why;
++    // no scheme given: wss first (archipelago.gg), then plain ws (a local server)
++    bool opened = open_socket(host, port, true, session, conn, ws, why);
++    if (!opened) {
++        if (conn) WinHttpCloseHandle(conn);
++        if (session) WinHttpCloseHandle(session);
++        opened = open_socket(host, port, false, session, conn, ws, why);
++    }
++    if (!opened) {
++        std::lock_guard lk(g_mu);
++        add_text("Could not reach " + host + ":" + std::to_string(port) + " (" + why + ").", kErr);
++    } else {
++        {
++            std::lock_guard lk(g_send_mu);
++            g_ws = ws;
++        }
++        std::string msg;
++        std::vector<char> buf(1 << 16);
++        while (!g_stop) {
++            DWORD got = 0;
++            WINHTTP_WEB_SOCKET_BUFFER_TYPE type;
++            if (WinHttpWebSocketReceive(ws, buf.data(), DWORD(buf.size()), &got, &type) != NO_ERROR) break;
++            if (type == WINHTTP_WEB_SOCKET_CLOSE_BUFFER_TYPE) break;
++            msg.append(buf.data(), got);
++            if (type == WINHTTP_WEB_SOCKET_UTF8_FRAGMENT_BUFFER_TYPE || type == WINHTTP_WEB_SOCKET_BINARY_FRAGMENT_BUFFER_TYPE)
++                continue;
++            Json packets;
++            const char* p = msg.c_str();
++            if (parse(p, packets))
++                for (const Json& m : packets.a) handle(m);
++            else
++                nx::log("archipelago: bad JSON (%zu bytes)", msg.size());
++            msg.clear();
++        }
++        {
++            std::lock_guard lk(g_send_mu);
++            g_ws = nullptr;
++        }
++        WinHttpWebSocketClose(ws, WINHTTP_WEB_SOCKET_SUCCESS_CLOSE_STATUS, nullptr, 0);
++        WinHttpCloseHandle(ws);
++    }
++    if (conn) WinHttpCloseHandle(conn);
++    if (session) WinHttpCloseHandle(session);
++    std::lock_guard lk(g_mu);
++    if (g_state != State::Disconnected) add_text("Disconnected.", kSys);
++    g_state = State::Disconnected;
++}
++#endif
++
++// Draws coloured segments word-wrapped at `at` (dl null: measures only); returns the height used.
++float draw_line(ImDrawList* dl, ImVec2 at, float width, const Line& line, float alpha) {
++    ImFont* font = ImGui::GetFont();
++    const float fs = ImGui::GetFontSize();
++    float x = 0, y = 0;
++    for (const Segment& seg : line.segs) {
++        const ImU32 col = ui::fade(seg.colour ? seg.colour : ui::theme().text, alpha);
++        const char* s = seg.text.c_str();
++        const char* end = s + seg.text.size();
++        while (s < end) {
++            const char* w = s;  // one word and the spaces after it
++            while (w < end && *w != ' ' && *w != '\n') ++w;
++            while (w < end && *w == ' ') ++w;
++            const float ww = font->CalcTextSizeA(fs, FLT_MAX, 0, s, w).x;
++            if (x > 0 && x + ww > width) x = 0, y += fs;
++            if (dl) dl->AddText(font, fs, ImVec2(at.x + x, at.y + y), col, s, w);
++            x += ww;
++            if (w < end && *w == '\n') x = 0, y += fs, ++w;
++            s = w;
++        }
++    }
++    return y + fs;
++}
++
++}  // namespace
++
++State state() { return g_state; }
++
++void connect(const std::string& server, const std::string& slot, const std::string& password) {
++    disconnect();
++    std::string host = server;
++    for (const char* scheme : {"wss://", "ws://"})
++        if (host.rfind(scheme, 0) == 0) host = host.substr(std::strlen(scheme));
++    int port = 38281;
++    if (const size_t colon = host.rfind(':'); colon != std::string::npos)
++        port = std::atoi(host.c_str() + colon + 1), host.resize(colon);
++    {
++        std::lock_guard lk(g_mu);
++        g_server = server, g_slot_name = slot, g_password = password;
++        save_ini();
++        g_items.clear(), g_checked.clear(), g_slot = -1;
++        g_traps.clear(), g_death_pending = false, g_link_kill = false, g_lives_pending = 0, g_seed_loaded = false;  // nothing carries over from another seed
++        add_text("Connecting to " + host + ":" + std::to_string(port) + "...", kSys);
++    }
++    g_state = State::Connecting;
++    g_stop = false;
++#if defined(_WIN32)
++    g_thread = std::thread(run, host, port);
++#else
++    std::lock_guard lk(g_mu);
++    add_text("Archipelago is only on Windows for now.", kErr);
++    g_state = State::Disconnected;
++#endif
++}
++
++namespace {
++void stop_thread() {
++    g_stop = true;
++#if defined(_WIN32)
++    {
++        std::lock_guard lk(g_send_mu);  // closing the socket wakes the receive
++        if (g_ws) WinHttpWebSocketShutdown(g_ws, WINHTTP_WEB_SOCKET_SUCCESS_CLOSE_STATUS, nullptr, 0);
++    }
++#endif
++    if (g_thread.joinable()) g_thread.join();
++    if (g_scan_thread.joinable()) g_scan_thread.join();
++}
++}  // namespace
++
++void disconnect() { stop_thread(); }
++
++void say(const std::string& text) {
++    if (text.empty()) return;
++    if (g_state == State::Connected) send_raw("[{\"cmd\":\"Say\",\"text\":" + quote(text) + "}]");
++}
++
++void check_location(int64_t id) {
++    {
++        std::lock_guard lk(g_mu);
++        if (g_checked.count(id)) return;
++        g_checked.insert(id);
++        g_pending.push_back(id);
++    }
++    if (g_state == State::Connected) send_pending();
++}
++
++void goal_complete() {
++    if (g_state == State::Connected) send_raw("[{\"cmd\":\"StatusUpdate\",\"status\":30}]");
++}
++
++void report_death(const char* cause) {
++    {
++        std::lock_guard lk(g_mu);
++        if (g_link_kill) {  // the death we were sent: not passed on again
++            g_link_kill = false;
++            return;
++        }
++        if (!g_death_link || g_state != State::Connected) return;
++        add_text(std::string("DeathLink: you died (") + cause + ")", kTrap);
++    }
++    send_raw("[{\"cmd\":\"Bounce\",\"tags\":[\"DeathLink\"],\"data\":{\"time\":" + std::to_string(now_seconds()) +
++             ",\"source\":" + quote(g_slot_name) + ",\"cause\":" + quote(g_slot_name + " " + cause) + "}}]");
++}
++
++bool take_death() {
++    std::lock_guard lk(g_mu);
++    if (!g_death_pending) return false;
++    g_death_pending = false, g_link_kill = true;
++    return true;
++}
++
++Trap take_trap() {
++    std::lock_guard lk(g_mu);
++    if (g_traps.empty()) return Trap::None;
++    const Trap t = g_traps.front();
++    g_traps.pop_front();
++    return t;
++}
++
++int green_star_items() {
++    std::lock_guard lk(g_mu);
++    if (!g_seed_loaded) return -1;
++    return int(std::count_if(g_items.begin(), g_items.end(), [](const Item& i) { return i.id == g_loc_base + 100; }));
++}
++
++// Pause -> Continue / Try Again / Exit Course; Exit Course -> "Leave the course?" Cancel / OK.
++struct Press {
++    int at_ms;
++    uint64_t button;
++};
++// (timed for the menus' animations: presses during them are dropped, as a first, faster version showed)
++// Each confirm is pressed twice, 1.2 s apart: the menu drops the first A after its cursor moved (seen by hand too).
++constexpr Press kExitCourse[] = {{0, plat::kPlus},     {1600, plat::kDown},  {2300, plat::kDown},
++                                 {3800, plat::kA},     {5000, plat::kA},     {6800, plat::kRight},
++                                 {8200, plat::kA},     {9400, plat::kA}};
++constexpr int kExitCourseMs = 9800, kPressMs = 250, kRetryMs = 2500;
++std::atomic<uint64_t> g_kick_start{0};  // when the presses began (monotonic ns), 0: none
++
++void kick_out(int world) {
++    static const char* const kWorlds[] = {"World 1", "World 2", "World 3", "World 4", "World 5", "World 6",
++                                          "World Castle", "World Bowser", "World Star", "World Mushroom",
++                                          "World Flower", "World Crown"};
++    const uint64_t now = plat::monotonic_ns(), start = g_kick_start;
++    if (start && now - start < uint64_t(kExitCourseMs + kRetryMs) * 1'000'000ull) return;  // pressing, or just did
++    if (!start || now - start > 20'000'000'000ull) {  // a new attempt to enter: say why
++        const std::string name = world >= 0 && world < 12 ? kWorlds[world] : "This world";
++        const std::string text = name + " is locked: it needs " + std::to_string(world) + " Progressive World Unlock.";
++        std::lock_guard lk(g_mu);
++        add_text(text, kErr);
++        ui::notify(text.c_str());
++    }
++    g_kick_start = now;
++}
++
++bool kick_input(uint64_t& buttons) {
++    const uint64_t start = g_kick_start;
++    if (!start) return false;
++    const int64_t t = int64_t((plat::monotonic_ns() - start) / 1'000'000ull);
++    if (t > kExitCourseMs) return false;
++    buttons = 0;
++    for (const Press& p : kExitCourse)
++        if (t >= p.at_ms && t < p.at_ms + kPressMs) buttons |= p.button;
++    return true;
++}
++
++bool seed_loaded() {
++    std::lock_guard lk(g_mu);
++    return g_seed_loaded;
++}
++
++bool character_allowed(int character) {
++    if (character <= 0) return true;
++    std::lock_guard lk(g_mu);
++    if (!g_seed_loaded) return true;
++    const int64_t id = g_loc_base + 200 + (character - 1);  // Luigi, Peach, Toad, Rosalina items
++    return std::any_of(g_items.begin(), g_items.end(), [id](const Item& i) { return i.id == id; });
++}
++
++int worlds_unlocked() {
++    std::lock_guard lk(g_mu);
++    if (!g_seed_loaded) return -1;
++    return 1 + int(std::count_if(g_items.begin(), g_items.end(), [](const Item& i) { return i.id == g_loc_base; }));
++}
++
++int take_extra_lives() {
++    std::lock_guard lk(g_mu);
++    const int n = g_lives_pending;
++    g_lives_pending = 0;
++    return n;
++}
++
++bool next_item(int after, Item& out) {
++    std::lock_guard lk(g_mu);
++    const size_t i = size_t(after + 1);
++    if (i >= g_items.size()) return false;
++    out = g_items[i];
++    return true;
++}
++
++void draw_tab(float height) {
++    const float k = std::clamp(height / 1080.0f, 0.5f, 3.0f);
++    static char server[128], slot[64], password[64], chat[256];
++    static bool init = false;
++    if (!init) {
++        std::lock_guard lk(g_mu);
++        load_ini();
++        std::snprintf(server, sizeof server, "%s", g_server.c_str());
++        std::snprintf(slot, sizeof slot, "%s", g_slot_name.c_str());
++        init = true;
++    }
++    const State st = g_state;
++    const float label_w = 140 * k, avail = ImGui::GetContentRegionAvail().x;
++    const float field_w = std::min(avail * 0.5f, 520 * k);
++    auto field = [&](const char* label, const char* id, char* buf, size_t n, ImGuiInputTextFlags f) {
++        ImGui::AlignTextToFramePadding();
++        ImGui::TextUnformatted(label);
++        ImGui::SameLine(label_w);
++        ImGui::SetNextItemWidth(field_w);
++        if (st != State::Disconnected) ImGui::BeginDisabled();
++        ImGui::InputText(id, buf, n, f);
++        if (st != State::Disconnected) ImGui::EndDisabled();
++    };
++    field("Server", "##ap_server", server, sizeof server, 0);
++    field("Slot name", "##ap_slot", slot, sizeof slot, 0);
++    field("Password", "##ap_pass", password, sizeof password, ImGuiInputTextFlags_Password);
++    ImGui::Dummy(ImVec2(label_w - ImGui::GetStyle().ItemSpacing.x, 0));
++    ImGui::SameLine();
++    const char* status = st == State::Connected ? "Connected" : st == State::Connecting ? "Connecting..." : "Not connected";
++    if (ImGui::Button(st == State::Disconnected ? "Connect" : "Disconnect", ImVec2(160 * k, 0))) {
++        if (st == State::Disconnected) connect(server, slot, password);
++        else disconnect();
++    }
++    ImGui::SameLine();
++    ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(st == State::Connected ? kLoc : kSys), "%s", status);
++    if (st == State::Connected) {
++        std::lock_guard lk(g_mu);
++        ImGui::SameLine();
++        ImGui::TextDisabled("   %zu items received, %zu locations checked", g_items.size(), g_checked.size());
++    }
++
++    // the log, newest at the bottom; it follows the end unless scrolled up
++    ImGui::Spacing();
++    const float input_h = ImGui::GetFrameHeightWithSpacing();
++    ImGui::BeginChild("##ap_log", ImVec2(0, -input_h), ImGuiChildFlags_Borders);
++    {
++        std::lock_guard lk(g_mu);
++        ImDrawList* dl = ImGui::GetWindowDrawList();
++        const float w = ImGui::GetContentRegionAvail().x;
++        for (const Line& line : g_log) {
++            const ImVec2 at = ImGui::GetCursorScreenPos();
++            const float h = draw_line(dl, at, w, line, 1.0f);
++            ImGui::Dummy(ImVec2(w, h));
++        }
++        static size_t seen = 0;  // follow the newest line unless scrolled up
++        if (g_log.size() != seen && ImGui::GetScrollY() >= ImGui::GetScrollMaxY() - 4) ImGui::SetScrollHereY(1.0f);
++        seen = g_log.size();
++    }
++    ImGui::EndChild();
++    ImGui::SetNextItemWidth(-90 * k);
++    const bool sent = ImGui::InputTextWithHint("##ap_chat", "Chat or !command (e.g. !hint, !help)", chat, sizeof chat,
++                                               ImGuiInputTextFlags_EnterReturnsTrue);
++    ImGui::SameLine();
++    if ((ImGui::Button("Send", ImVec2(-1, 0)) || sent) && chat[0]) {
++        say(chat);
++        chat[0] = 0;
++        ImGui::SetKeyboardFocusHere(-1);
++    }
++}
++
++void draw_feed(float height) {
++    if (g_state == State::Disconnected) return;
++    const float k = std::clamp(height / 1080.0f, 0.5f, 3.0f);
++    constexpr uint64_t kShow = 8'000'000'000ull, kFade = 1'000'000'000ull;
++    const uint64_t now = plat::monotonic_ns();
++    std::lock_guard lk(g_mu);
++    ImDrawList* dl = ImGui::GetForegroundDrawList();
++    ImGui::PushFont(ui::body());
++    const float w = 620 * k;
++    float y = height - 40 * k;
++    int shown = 0;
++    for (auto it = g_log.rbegin(); it != g_log.rend() && shown < 6; ++it, ++shown) {
++        const uint64_t age = now - it->at_ns;
++        if (age > kShow) break;
++        const float a = age > kShow - kFade ? float(kShow - age) / float(kFade) : 1.0f;
++        const float h = draw_line(nullptr, ImVec2(0, 0), w, *it, a);  // measure, then draw over a dark strip
++        y -= h + 4 * k;
++        dl->AddRectFilled(ImVec2(16 * k, y - 2 * k), ImVec2(32 * k + w, y + h + 2 * k), IM_COL32(0, 0, 0, int(140 * a)), 6 * k);
++        draw_line(dl, ImVec2(24 * k, y), w, *it, a);
++    }
++    ImGui::PopFont();
++}
++
++}  // namespace nx::archipelago
+diff --git a/runtime/src/archipelago.h b/runtime/src/archipelago.h
+new file mode 100644
+index 0000000..deca66a
+--- /dev/null
++++ b/runtime/src/archipelago.h
+@@ -0,0 +1,50 @@
++// Archipelago multiworld client (archipelago.gg protocol over a WebSocket), drawn as the menu's "Archipelago" tab.
++// The game side reports checks with check_location() and takes received items with next_item().
++#pragma once
++
++#include <cstdint>
++#include <string>
++
++namespace nx::archipelago {
++
++constexpr const char* kGameName = "Super Mario 3D World";
++
++enum class State { Disconnected, Connecting, Connected };
++
++State state();
++void connect(const std::string& server, const std::string& slot, const std::string& password);
++void disconnect();
++void say(const std::string& text);         // chat, or a server command such as "!hint"
++void check_location(int64_t id);           // sent at once when connected, else when the connection is made
++void goal_complete();                      // StatusUpdate: CLIENT_GOAL
++
++struct Item {
++    int index;          // position in the server's received list (0, 1, ...): the game keeps the last one it applied
++    int64_t id;
++    std::string name;
++};
++// The next received item after `after` (an index), false when there is none yet.
++bool next_item(int after, Item& out);
++
++// DeathLink / TrapLink (on when the slot's options say so). The game calls these from its hooks.
++void report_death(const char* cause);  // the player lost a life (ignored for a death this link caused)
++bool take_death();                     // a linked player died: kill the player now (true once per death)
++enum class Trap { None, Timer, OneDown };
++Trap take_trap();                      // the next trap to apply (received as an item or through TrapLink)
++
++// Received items the game applies.
++int green_star_items();  // Green Star items received this seed (what star gates count), -1 before a seed is played
++int take_extra_lives();
++int worlds_unlocked();
++// character 0 Mario, 1 Luigi, 2 Peach, 3 Toad, 4 Rosalina; Mario is always playable. True when no seed is played.
++bool character_allowed(int character);
++bool seed_loaded();
++// A course of a locked world is running: leave it through the pause menu (Pause, Exit Course, OK), pressed for the
++// player. Called on every course timer tick; starts the presses again if the player is still in the course after them.
++void kick_out(int world);
++bool kick_input(uint64_t& buttons);  // the HID layer: true while the presses replace the player's input   // worlds open (World 1 + Progressive World items), -1 before a seed is played  // 1-Up items received since the last call
++
++void draw_tab(float height);  // the menu page
++void draw_feed(float height); // the last messages over the game, while the menu is closed
++
++}  // namespace nx::archipelago
+diff --git a/runtime/src/hle_hid.cpp b/runtime/src/hle_hid.cpp
+index 9706802..d476a55 100644
+--- a/runtime/src/hle_hid.cpp
++++ b/runtime/src/hle_hid.cpp
+@@ -15,6 +15,7 @@
+ 
+ #include <nx/runtime.h>
+ 
++#include "archipelago.h"
+ #include "ipc.h"
+ #include "overlay/overlay.h"
+ #include "platform.h"
+@@ -142,6 +143,7 @@ PadState read(unsigned player = 0) {
+             if (g_frame >= s.frame && g_frame < s.frame + 8) p.buttons |= s.buttons;
+         read_pad(p);
+         play::pad(p);
++        if (uint64_t b; archipelago::kick_input(b)) p = {}, p.buttons = b;  // leaving a locked world's course
+     }
+ #if (defined(__linux__) && !defined(__ANDROID__)) || defined(_WIN32)
+     else read_pad_player(player, p);
+diff --git a/runtime/src/overlay/overlay.cpp b/runtime/src/overlay/overlay.cpp
+index 92203a7..22e53b7 100644
+--- a/runtime/src/overlay/overlay.cpp
++++ b/runtime/src/overlay/overlay.cpp
+@@ -19,6 +19,7 @@ static inline std::filesystem::path nx_u8path(std::string_view s) { return std::
+ 
+ #include <nx/runtime.h>
+ 
++#include "archipelago.h"
+ #include "overlay/overlay_internal.h"
+ #include "overlay/overlay_ui.h"
+ #include "discord_rpc.h"
+@@ -748,6 +749,7 @@ ImDrawData* build_frame(uint32_t w, uint32_t h) {
+         if (open && c.tab_request >= 0) g_tab = c.tab_request;
+         if (open && !still_open) set_open(false, "menu"), g_capture = -1;
+     }
++    if (!open) archipelago::draw_feed(float(h));
+     ui::draw_notices(float(h));
+     ImGui::Render();
+     return ImGui::GetDrawData();
+diff --git a/runtime/src/overlay/overlay_menu.cpp b/runtime/src/overlay/overlay_menu.cpp
+index 2e09f10..cda31bd 100644
+--- a/runtime/src/overlay/overlay_menu.cpp
++++ b/runtime/src/overlay/overlay_menu.cpp
+@@ -18,6 +18,7 @@
+ #include "overlay/option_rows.h"
+ #include "overlay/overlay_internal.h"
+ #include "overlay/overlay_ui.h"
++#include "archipelago.h"
+ #include "nextendo_client.h"
+ #include "platform.h"
+ #include "svc_am.h"
+@@ -191,7 +192,7 @@ constexpr const char* kPhysical[kControlCount] = {
+     "A / Cross", "B / Circle", "X / Square", "Y / Triangle", "LB / L1", "RB / R1", "LT / L2", "RT / R2",
+     "Start / +", "Back / -", "L3 / LS", "R3 / RS", "D-pad Left", "D-pad Up", "D-pad Right", "D-pad Down",
+ };
+-constexpr int kTabs = 8;
++constexpr int kTabs = 9;
+ 
+ namespace desc {
+ constexpr const char* language = "Language of this menu.";
+@@ -3093,7 +3094,7 @@ void draw_menu(MenuContext& c) {
+     const int lang_idx = std::clamp(s.language, 0, 12);
+     const char* cheat_tab_name = (lang_idx == 1) ? "Trucchi" : "Cheats";
+     const char* names[kTabs] = {l.video, l.audio, l.controls, l.overlay, l.system,
+-                                kNetworkTabNames[lang_idx], kDebugLabels[lang_idx].tab, cheat_tab_name};
++                                kNetworkTabNames[lang_idx], kDebugLabels[lang_idx].tab, cheat_tab_name, "Archipelago"};
+     int current = -1;
+     // Tabs follow the keyboard / controller focus: moving onto a tab with the arrows or the D-pad shows it (next
+     // frame), with no Enter or A needed. The mouse still selects by clicking. Only a change of focus moves the tab: L / R
+@@ -3146,7 +3147,8 @@ void draw_menu(MenuContext& c) {
+                 case 4: system_tab(c, l); break;
+                 case 5: network_tab(c); break;
+                 case 6: debug_tab(c); break;
+-                default: cheats_tab(c); break;
++                case 7: cheats_tab(c); break;
++                default: archipelago::draw_tab(c.height); break;
+             }
+             ImGui::EndChild();
+             ImGui::PopStyleVar();
