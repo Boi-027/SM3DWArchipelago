@@ -5,7 +5,7 @@
 **A multiworld randomizer for _Super Mario 3D World_, running natively on the
 [Super3D](https://github.com/vfjoo888/Super3D) PC recompilation.**
 
-<img src="docs/images/map.jpg" alt="Mario on the World 1 map, standing on World 1-3, Mount Beanpole" width="720">
+<img src="docs/images/title.jpg" alt="The title screen: the Archipelago emblem in MARIO's O, ARCHIPELAGO under the logo, and Super Mario 3D World Archipelago in the menu" width="720">
 
 ![Archipelago 0.6.8+](https://img.shields.io/badge/Archipelago-0.6.8%2B-6d8be8)
 ![Super3D 0.7.0](https://img.shields.io/badge/Super3D-0.7.0-e4372b)
@@ -16,7 +16,7 @@
 
 </div>
 
-Every green star, stamp, goal pole top and course clear is a check. The worlds open one at a time, the characters
+Every green star, stamp, checkpoint flag, goal pole top and course clear is a check. The worlds open one at a time, the characters
 have to be found before you can pick them, and the Green Stars that open star gates come from the multiworld. The
 whole Archipelago client is built into the game: connect from the **F1** menu, with a chat box right in the game.
 *Bowser's Fury* isn't part of it (yet).
@@ -45,7 +45,12 @@ play. The server and slot are remembered; the password never is.
 ### Checks from your save
 Checks are read straight from the game's save as it's written: clear a course, grab a green star or a stamp, or
 touch the very top of the goal pole, and it goes out. Connecting sends everything your save already has, so you
-can't lose a check by playing offline.
+can't lose a check by playing offline. **Checkpoint flags** go out the moment you touch one.
+
+### Its own title screen
+The Archipelago emblem sits in MARIO's **O**, in the logo's own colours and tilt, with **ARCHIPELAGO** under the
+logo, and the menu reads *Super Mario 3D World Archipelago*. It's built from your own game files
+(`tools/ap_title_mod.py`) as a Super3D mod; nothing of the game is shipped here.
 
 ### Progressive worlds
 World 1 is open; each **Progressive World Unlock** opens the next one. Walk into a course of a world you haven't
@@ -93,7 +98,13 @@ game has.
    Super3D folder (keep the original, say as `Super3D.original.exe`).
 3. **The game code.** The patch also changes Super3D's recompiler (`recomp/emit.py`): copy it over
    `game-build/recomp/emit.py` in your Super3D folder and build the game code again (`gamebuild.py build --force`,
-   a few minutes). Without that, everything works except the character locks.
+   a few minutes). Without that, everything works except the character locks and checkpoint flags.
+
+4. **The title screen** (optional). With Python 3.12, `pip install oead Pillow`, then
+   ```sh
+   python tools/ap_title_mod.py "<your dump>/romfs" "<your Super3D folder>/data" "<Archipelago folder>/data/icon.png"
+   ```
+   It writes the mod to `data/mods/Archipelago`; Super3D loads it on its own.
 
 > [!TIP]
 > Back up `data/user/save/GameData.bin` before you start. Use a fresh save for a seed: what's already cleared in your
@@ -130,7 +141,7 @@ game has.
 | `green_stars_in_pool` | 280 | — | Green Stars shuffled into the pool (240–380); the highest star gate needs 240 |
 | `goal_pole_checks` | on | 78 | Touching the top of each goal pole is a check |
 | `stamp_checks` | on | 80 | Each stamp is a check |
-| `checkpoint_checks` | off | 58 | Each checkpoint flag is a check. **Not detected by the game yet: leave it off** |
+| `checkpoint_checks` | on | 58 | Touching each checkpoint flag is a check |
 | `trap_percentage` | 15 | — | Percent of filler that becomes traps |
 | `death_link` | off | — | DeathLink |
 | `trap_link` | off | — | TrapLink |
@@ -156,15 +167,15 @@ then build as [Super3D's README](https://github.com/vfjoo888/Super3D#building-fr
 | File | |
 |---|---|
 | `runtime/src/archipelago.cpp/.h` | The client: WebSocket (WinHTTP), the Archipelago tab and chat, the save scanner, items, links |
-| `games/super3d/game.cpp` | The game hooks: green star count, character wheel, world locks, lives, timer, DeathLink |
+| `games/super3d/game.cpp` | The game hooks: green star count, character wheel, checkpoint flags, world locks, lives, timer, DeathLink |
 | `runtime/src/hle_hid.cpp` | The pause-menu presses that take you out of a locked world |
 | `runtime/src/overlay/*` | The Archipelago tab and the message feed |
-| `recomp/emit.py` | Two functions the hooks replace always go through the call table |
+| `recomp/emit.py` | Three functions the hooks replace always go through the call table |
 
 The apworld's source is in [`worlds/sm3dw`](worlds/sm3dw); zip the `sm3dw` folder as `sm3dw.apworld`.
 How the game side works (addresses, the save format, what was tried) is in [`docs/`](docs/reverse-engineering.md),
 and [`tools/`](tools) has the helpers used to find it: `ap_xref.py` (strings, callers, disassembly of the game code)
-and `ap_save_watch.py` (shows what changes in the save as you play).
+`ap_save_watch.py` (shows what changes in the save as you play) and `ap_title_mod.py` (the title screen).
 
 ---
 
@@ -172,7 +183,6 @@ and `ap_save_watch.py` (shows what changes in the save as you play).
 
 This is an early version. What isn't there yet:
 
-- **Checkpoint flags** aren't saved by the game, so they can't be sent yet (the option is off by default).
 - **Power-up items** are in the pool but don't do anything yet, and logic doesn't yet ask for specific power-ups or
   characters for the stars and stamps that need them.
 - Coin filler doesn't add coins yet.

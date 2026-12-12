@@ -27,8 +27,8 @@ class GoalPoleChecks(DefaultOnToggle):
     display_name = "Goal Pole Top Checks"
 
 
-class CheckpointChecks(Toggle):
-    """Touching a checkpoint flag is a check (58 flags). The game can't send these yet: leave off for now."""
+class CheckpointChecks(DefaultOnToggle):
+    """Touching a checkpoint flag is a check (58 flags)."""
     display_name = "Checkpoint Flag Checks"
 
 

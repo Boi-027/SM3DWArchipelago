@@ -11,10 +11,14 @@ Game code 1.2.2 (`data/game/build-id.txt`). Offsets are main-module relative; `t
   direct calls go through `nx::call`, so a table hook replaces them. Changing it needs the game code built again
   (`gamebuild.py build --force`, ~4 min).
 - Save layout: [`save-format.md`](save-format.md).
+- Title screen: `tools/ap_title_mod.py` edits `LayoutData/TitleLogo.szs` (SKPTitleLogo, BC7) and
+  `LayoutData/RCS_TopMenu.szs` (SKPTitle3DWorld01, RGBA8, the logo painted in) and the top menu text
+  (`RCS_TopMenu.msbt`, `RCS_TopMenu_3DWorldPlay`), into `data/mods/Archipelago`.
 
 ## Checks (from the save, `../save-mapping/MAP.md`)
 Course record `0x12d9 + (id - 1) * 0x20`: +0 state (bit 3 cleared), +2 stamp, +8 best pole height (float, 1 = top),
-+0x14 green star bits. CRC32 of bytes 4.. at offset 0. Checkpoint flags are not saved (no check sent yet).
++0x14 green star bits. CRC32 of bytes 4.. at offset 0. Checkpoint flags are not saved: the flag's touch code (0x2b73e0) calls 0x41eeb0 (set restart
+point, in HOOKABLE), hooked to send course * stride + 3.
 
 ## Items
 - Green Stars: `calc_total_green_star_num` (vtable target) returns the Green Star items received.

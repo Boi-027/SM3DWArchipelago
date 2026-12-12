@@ -11,7 +11,7 @@ index c60796a..92b5aca 100644
      runtime/src/profile_image.cpp
      runtime/src/hle_ro.cpp
 diff --git a/games/super3d/game.cpp b/games/super3d/game.cpp
-index 089a181..8858224 100644
+index 089a181..709132a 100644
 --- a/games/super3d/game.cpp
 +++ b/games/super3d/game.cpp
 @@ -1,4 +1,4 @@
@@ -28,7 +28,7 @@ index 089a181..8858224 100644
  #include "overlay/overlay.h"
  #include "platform.h"
  
-@@ -1177,7 +1178,75 @@ void hook_get_green_star_num(CPU& c) {
+@@ -1177,7 +1178,89 @@ void hook_get_green_star_num(CPU& c) {
      if (g_orig_get_green_star_num) g_orig_get_green_star_num(c);
  }
  
@@ -95,6 +95,20 @@ index 089a181..8858224 100644
 +    g_orig_chara_owner(c);
 +}
 +
++// 0x41eeb0: the checkpoint flag (0x2b73e0, on touch) sets the restart point here. One flag per course: its check is
++// course * stride + 3. Course id from the game data (+0x9c), set at course start.
++constexpr uint64_t kSetCheckpoint = 0x41eeb0;
++Fn g_orig_set_checkpoint = nullptr;
++
++void hook_set_checkpoint(CPU& c) {
++    const uint64_t from = c.x[30] - g_main_base;
++    if (from >= 0x2b73e0 && from < 0x2b7800 && g_game_data) {
++        const int course = ld<int32_t>(g_game_data + 0x9c);
++        if (course > 0) archipelago::check_course_location(course, 3);
++    }
++    g_orig_set_checkpoint(c);
++}
++
  void hook_calc_total_green_star_num(CPU& c) {
 +    g_game_data = c.x[0];
 +    if (const int ap = archipelago::green_star_items(); ap >= 0) {  // Archipelago: gates count Green Star items
@@ -104,7 +118,7 @@ index 089a181..8858224 100644
      if (overlay::cheat_max_green_stars()) {
          c.x[0] = 380;
          return;
-@@ -1656,19 +1725,44 @@ void hook_player_actor_movement(CPU& c) {
+@@ -1656,19 +1739,44 @@ void hook_player_actor_movement(CPU& c) {
      g_orig_player_actor_movement(c);
  }
  
@@ -155,7 +169,7 @@ index 089a181..8858224 100644
      if (overlay::cheat_999_lives()) {
          const uint64_t self = c.x[0];
          if (self) {
-@@ -1682,6 +1776,7 @@ void hook_player_data_get_life(CPU& c) {
+@@ -1682,6 +1790,7 @@ void hook_player_data_get_life(CPU& c) {
  }
  
  void hook_player_data_add_life(CPU& c) {
@@ -163,7 +177,7 @@ index 089a181..8858224 100644
      if (overlay::cheat_999_lives()) {
          const uint64_t self = c.x[0];
          if (self) {
-@@ -1820,6 +1915,14 @@ void install_high_fps_hooks() {
+@@ -1820,6 +1929,17 @@ void install_high_fps_hooks() {
          install_hook(lm, g_off->player_data_get_life, &hook_player_data_get_life, g_orig_player_data_get_life);
      const bool ok_lf2 =
          install_hook(lm, g_off->player_data_add_life, &hook_player_data_add_life, g_orig_player_data_add_life);
@@ -174,20 +188,23 @@ index 089a181..8858224 100644
 +    const bool ok_chara = chara_code &&
 +                          install_hook(lm, kCharaOwner, &hook_chara_owner, g_orig_chara_owner) &&
 +                          install_hook(lm, kWheelCount, &hook_wheel_count, g_orig_wheel_count);
++    const bool ok_cp = ld<uint32_t>(g_main_base + kSetCheckpoint + 0x10) == 0xf9401815u &&  // ldr x21, [x0, #0x30]
++                       install_hook(lm, kSetCheckpoint, &hook_set_checkpoint, g_orig_set_checkpoint);
++    log("archipelago: checkpoint hook %s", ok_cp ? "on" : "off");
 +    log("archipelago: character wheel hooks %s", ok_chara ? "on" : chara_code ? "failed" : "off (other game version)");
      const uint64_t gs_off = find_get_green_star_num_off();
      const bool ok_gs = gs_off && install_hook(lm, gs_off, &hook_get_green_star_num, g_orig_get_green_star_num);
      const uint64_t gs_tot_off = find_calc_total_green_star_num_off();
 diff --git a/recomp/emit.py b/recomp/emit.py
-index 61030bc..b67ff07 100644
+index 61030bc..795490f 100644
 --- a/recomp/emit.py
 +++ b/recomp/emit.py
 @@ -40,6 +40,10 @@ SYSREG_FPSR = 0xDA21
  SYSREG_NZCV = 0xDA10
  
  
-+# character wheel: who has character i (0x4260b0), how many characters the wheel has (0x417b00)
-+HOOKABLE = {0x4260B0, 0x417B00}
++# character wheel: who has character i (0x4260b0), how many characters the wheel has (0x417b00); set checkpoint (0x41eeb0)
++HOOKABLE = {0x4260B0, 0x417B00, 0x41EEB0}
 +
 +
  class Unhandled(Exception):
@@ -206,10 +223,10 @@ index 61030bc..b67ff07 100644
          import os
 diff --git a/runtime/src/archipelago.cpp b/runtime/src/archipelago.cpp
 new file mode 100644
-index 0000000..3e8a163
+index 0000000..fd8f06b
 --- /dev/null
 +++ b/runtime/src/archipelago.cpp
-@@ -0,0 +1,865 @@
+@@ -0,0 +1,867 @@
 +// Archipelago client: WinHTTP WebSocket on a worker thread, a small JSON reader, and the menu tab / in-game feed.
 +// Protocol: github.com/ArchipelagoMW/Archipelago/blob/main/docs/network%20protocol.md
 +#include "archipelago.h"
@@ -868,6 +885,8 @@ index 0000000..3e8a163
 +    if (g_state == State::Connected) send_pending();
 +}
 +
++void check_course_location(int course, int kind) { check_location(g_loc_base + course * g_loc_stride + kind); }
++
 +void goal_complete() {
 +    if (g_state == State::Connected) send_raw("[{\"cmd\":\"StatusUpdate\",\"status\":30}]");
 +}
@@ -1077,10 +1096,10 @@ index 0000000..3e8a163
 +}  // namespace nx::archipelago
 diff --git a/runtime/src/archipelago.h b/runtime/src/archipelago.h
 new file mode 100644
-index 0000000..deca66a
+index 0000000..d889018
 --- /dev/null
 +++ b/runtime/src/archipelago.h
-@@ -0,0 +1,50 @@
+@@ -0,0 +1,51 @@
 +// Archipelago multiworld client (archipelago.gg protocol over a WebSocket), drawn as the menu's "Archipelago" tab.
 +// The game side reports checks with check_location() and takes received items with next_item().
 +#pragma once
@@ -1099,6 +1118,7 @@ index 0000000..deca66a
 +void disconnect();
 +void say(const std::string& text);         // chat, or a server command such as "!hint"
 +void check_location(int64_t id);           // sent at once when connected, else when the connection is made
++void check_course_location(int course, int kind);  // the slot's location base + course * stride + kind
 +void goal_complete();                      // StatusUpdate: CLIENT_GOAL
 +
 +struct Item {
