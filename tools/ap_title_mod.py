@@ -155,20 +155,33 @@ def ap_emblem(icon):
 
 
 def wordmark(width):
-    font = ImageFont.truetype("C:/Windows/Fonts/seguibl.ttf", 120)
+    """ARCHIPELAGO the way the logo's words are made: chunky yellow letters on a thick dark slab with depth."""
+    font = ImageFont.truetype("C:/Windows/Fonts/ariblk.ttf", 150)
     box = font.getbbox("ARCHIPELAGO")
-    tw, th = box[2] - box[0], box[3] - box[1]
-    layer = Image.new("RGBA", (tw + 60, th + 60))
-    ImageDraw.Draw(layer).text((30 - box[0], 30 - box[1]), "ARCHIPELAGO", font=font, fill=(250, 250, 250, 255))
-    # gold to white, like the logo's lettering under light
-    # the yellow of 3D WORLD: brighter at the top, deeper at the bottom
-    grad = Image.linear_gradient("L").resize(layer.size)
-    tinted = Image.composite(Image.new("RGBA", layer.size, (255, 172, 0, 255)),
-                             Image.new("RGBA", layer.size, (255, 218, 30, 255)), grad)
-    tinted.putalpha(layer.getchannel("A"))
-    art = emboss(tinted, depth=6)
-    scale = width / art.width
-    return art.resize((width, round(art.height * scale)), Image.LANCZOS).rotate(SLANT, Image.BICUBIC, expand=True)
+    pad = 70
+    size = (box[2] - box[0] + 2 * pad, box[3] - box[1] + 2 * pad)
+    a = Image.new("L", size)
+    ImageDraw.Draw(a).text((pad - box[0], pad - box[1]), "ARCHIPELAGO", font=font, fill=255)
+    slab = a.filter(ImageFilter.MaxFilter(33)).filter(ImageFilter.GaussianBlur(1.5))
+    slab = slab.point(lambda v: 255 if v > 100 else v * 2)
+    out = Image.new("RGBA", size)
+    for k in range(22, 0, -2):  # the slab's depth, darker as it goes back
+        shade = 30 + k
+        out.paste((shade, shade - 4, shade - 2, 255), mask=ImageChops.offset(slab, k // 3, k))
+    out.paste(OUTLINE, mask=slab)
+    hi = ImageChops.subtract(slab, ImageChops.offset(slab, 0, 4)).filter(ImageFilter.GaussianBlur(2))
+    out.paste((110, 104, 106), mask=hi.point(lambda v: v * 0.8))  # the slab's lit top edge
+    # letters: the yellow of 3D WORLD, light at the top, with their own small depth and bevel
+    out.paste((200, 120, 0, 255), mask=ImageChops.offset(a, 0, 6))
+    grad = Image.linear_gradient("L").resize(size)
+    body = Image.composite(Image.new("RGBA", size, (255, 168, 0, 255)), Image.new("RGBA", size, (255, 226, 60, 255)), grad)
+    out.paste(body, mask=a)
+    top = ImageChops.subtract(a, ImageChops.offset(a, 0, 5)).filter(ImageFilter.GaussianBlur(1.5))
+    out.paste((255, 250, 210), mask=top.point(lambda v: v * 0.85))
+    bot = ImageChops.subtract(a, ImageChops.offset(a, 0, -5)).filter(ImageFilter.GaussianBlur(1.5))
+    out.paste((215, 110, 0), mask=bot.point(lambda v: v * 0.7))
+    art = out.resize((width, round(out.height * width / out.width)), Image.LANCZOS)
+    return art.rotate(SLANT, Image.BICUBIC, expand=True)
 
 
 def additions(icon):
@@ -176,8 +189,8 @@ def additions(icon):
     out = Image.new("RGBA", (1404, 960))
     em = ap_emblem(icon)
     out.alpha_composite(em, (O_CENTER[0] - em.width // 2, O_CENTER[1] - em.height // 2))
-    wm = wordmark(800)
-    out.alpha_composite(wm, (1404 - wm.width - 150, 960 - wm.height))
+    wm = wordmark(820)
+    out.alpha_composite(wm, (1404 - wm.width - 170, 960 - wm.height))
     return out
 
 
@@ -287,6 +300,9 @@ def msbt_set(d, label, text):
 
 def resarc(sarc, changes):
     w = oead.SarcWriter.from_sarc(sarc)
+    # the GPU textures need their alignment kept: a layout archive at 0x2000, a BNTX at 0x1000 (as Nintendo packs them)
+    w.add_alignment_requirement("lyarc", 0x2000)
+    w.add_alignment_requirement("bntx", 0x1000)
     for k, v in changes.items():
         w.files[k] = v
     return bytes(w.write()[1])
