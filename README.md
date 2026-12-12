@@ -146,7 +146,16 @@ game has.
 | `death_link` | off | — | DeathLink |
 | `trap_link` | off | — | TrapLink |
 
-Always checks: **125** course clears and **380** green stars.
+Always checks: **116** course clears and **380** green stars. With every option on, that's **712** checks:
+
+| Check | Count |
+|---|---:|
+| Green stars | 380 |
+| Course clears | 116 |
+| Stamps | 80 |
+| Goal pole tops | 78 |
+| Checkpoint flags | 58 |
+| **Total** | **712** |
 
 ---
 
