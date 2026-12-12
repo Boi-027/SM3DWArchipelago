@@ -164,7 +164,7 @@ def ap_emblem(icon):
 
 def wordmark(width):
     """ARCHIPELAGO the way the logo's words are made: chunky yellow letters on a thick dark slab with depth."""
-    font = ImageFont.truetype("C:/Windows/Fonts/ariblk.ttf", 150)
+    font = ImageFont.truetype(os.path.join(os.path.dirname(os.path.abspath(__file__)), "fonts", "LilitaOne-Regular.ttf"), 170)  # OFL
     box = font.getbbox("ARCHIPELAGO")
     pad = 70
     size = (box[2] - box[0] + 2 * pad, box[3] - box[1] + 2 * pad)

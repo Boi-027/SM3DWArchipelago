@@ -193,7 +193,7 @@ This is an early version. What isn't there yet:
 
 <div align="center">
 
-Built on [Super3D](https://github.com/vfjoo888/Super3D) by vfjoo888 and [Archipelago](https://archipelago.gg).
+Built on [Super3D](https://github.com/vfjoo888/Super3D) by vfjoo888 and [Archipelago](https://archipelago.gg). The title uses [Lilita One](https://fonts.google.com/specimen/Lilita+One) by Juan Montoreano (SIL Open Font License, `tools/fonts/OFL.txt`).
 *Super Mario 3D World* is © Nintendo; this project is not affiliated with Nintendo.
 
 </div>
