@@ -16,8 +16,8 @@
 
 </div>
 
-Every green star, stamp, checkpoint flag, goal pole top and course clear is a check. The worlds open one at a time, the characters
-have to be found before you can pick them, and the Green Stars that open star gates come from the multiworld. The
+Every green star, stamp, checkpoint flag, goal pole top and course clear is a check. The worlds open one at a
+time, the characters have to be found before you can pick them, and the Green Stars that open star gates come from the multiworld. The
 whole Archipelago client is built into the game: connect from the **F1** menu, with a chat box right in the game.
 *Bowser's Fury* isn't part of it (yet).
 
@@ -42,14 +42,15 @@ shows the room's log in colour: your checks, what you get, what your friends fin
 talk to everyone or type `!hint`. With the menu closed, the latest messages fade in at the bottom left while you
 play. The server and slot are remembered; the password never is.
 
-### Checks from your save
-Checks are read straight from the game's save as it's written: clear a course, grab a green star or a stamp, or
-touch the very top of the goal pole, and it goes out. Connecting sends everything your save already has, so you
-can't lose a check by playing offline. **Checkpoint flags** go out the moment you touch one.
+### Checks as you play
+Course clears, green stars, stamps and goal pole tops are read straight from the game's save as it's written, so
+connecting sends everything your save already has: you can't lose a check by playing offline. **Checkpoint flags**,
+which the game never saves, go out the moment you touch one.
 
 ### Its own title screen
-The Archipelago emblem sits in MARIO's **O**, in the logo's own colours and tilt, with **ARCHIPELAGO** under the
-logo, and the menu reads *Super Mario 3D World Archipelago*. It's built from your own game files
+The Archipelago emblem sits in MARIO's **O**, in the logo's own colours and slant, with **ARCHIPELAGO** under the
+logo in matching lettering, on the game select and the save menu. The game select reads *Super Mario 3D World
+Archipelago*. It's built from your own game files
 (`tools/ap_title_mod.py`) as a Super3D mod; nothing of the game is shipped here.
 
 ### Progressive worlds
@@ -72,7 +73,7 @@ Lose a life and everyone on DeathLink does too, and the other way round. Traps (
 game has.
 
 ### Filler
-1-Up Mushrooms, and coins.
+**1-Up Mushrooms** add a life the moment they arrive. Coins are in the pool too (see [Notes](#notes)).
 
 ---
 
@@ -99,7 +100,6 @@ game has.
 3. **The game code.** The patch also changes Super3D's recompiler (`recomp/emit.py`): copy it over
    `game-build/recomp/emit.py` in your Super3D folder and build the game code again (`gamebuild.py build --force`,
    a few minutes). Without that, everything works except the character locks and checkpoint flags.
-
 4. **The title screen** (optional). With Python 3.12, `pip install oead Pillow`, then
    ```sh
    python tools/ap_title_mod.py "<your dump>/romfs" "<your Super3D folder>/data" "<Archipelago folder>/data/icon.png"
@@ -118,7 +118,7 @@ game has.
 2. Start the game on a **new save file**.
 3. Press **F1**, open **Archipelago**, enter the server (`archipelago.gg:38281`), slot name and password, and press
    **Connect**.
-4. Play. Checks go out as the game saves; items arrive right away.
+4. Play. Checks go out as the game saves (checkpoint flags at once); items arrive right away.
 
 ### Keyboard
 | Key | Switch |
@@ -174,7 +174,7 @@ then build as [Super3D's README](https://github.com/vfjoo888/Super3D#building-fr
 
 The apworld's source is in [`worlds/sm3dw`](worlds/sm3dw); zip the `sm3dw` folder as `sm3dw.apworld`.
 How the game side works (addresses, the save format, what was tried) is in [`docs/`](docs/reverse-engineering.md),
-and [`tools/`](tools) has the helpers used to find it: `ap_xref.py` (strings, callers, disassembly of the game code)
+and [`tools/`](tools) has the helpers used to find it: `ap_xref.py` (strings, callers, disassembly of the game code),
 `ap_save_watch.py` (shows what changes in the save as you play) and `ap_title_mod.py` (the title screen).
 
 ---
@@ -193,7 +193,8 @@ This is an early version. What isn't there yet:
 
 <div align="center">
 
-Built on [Super3D](https://github.com/vfjoo888/Super3D) by vfjoo888 and [Archipelago](https://archipelago.gg). The title uses [Lilita One](https://fonts.google.com/specimen/Lilita+One) by Juan Montoreano (SIL Open Font License, `tools/fonts/OFL.txt`).
+Built on [Super3D](https://github.com/vfjoo888/Super3D) by vfjoo888 and [Archipelago](https://archipelago.gg).<br>
+The title uses [Lilita One](https://fonts.google.com/specimen/Lilita+One) by Juan Montoreano (SIL Open Font License, `tools/fonts/OFL.txt`).<br>
 *Super Mario 3D World* is © Nintendo; this project is not affiliated with Nintendo.
 
 </div>
