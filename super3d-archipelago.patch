@@ -223,10 +223,10 @@ index 61030bc..adcf9c1 100644
          import os
 diff --git a/runtime/src/archipelago.cpp b/runtime/src/archipelago.cpp
 new file mode 100644
-index 0000000..fd8f06b
+index 0000000..8577f0d
 --- /dev/null
 +++ b/runtime/src/archipelago.cpp
-@@ -0,0 +1,867 @@
+@@ -0,0 +1,869 @@
 +// Archipelago client: WinHTTP WebSocket on a worker thread, a small JSON reader, and the menu tab / in-game feed.
 +// Protocol: github.com/ArchipelagoMW/Archipelago/blob/main/docs/network%20protocol.md
 +#include "archipelago.h"
@@ -521,7 +521,8 @@ index 0000000..fd8f06b
 +void send_raw(const std::string&) {}  // shortcut: Windows only (WinHTTP); Linux needs a WebSocket of its own
 +#endif
 +
-+// Checks from the save (save-mapping/MAP.md): course record at 0x12d9 + (id - 1) * 0x20: +0 state (bit 3: cleared),
++// Checks from the save (save-mapping/MAP.md): course record at 0x12d9 + (id - 1) * 0x20: +0 state (bit 1: cleared, as the
++// game's own 0x40e530 reads it; bits 3-7 seem to be who cleared it),
 +// +2 stamp, +8 best goal pole height (float, 1 = top), +0x14 green star bits. The game writes the file on its saves.
 +constexpr size_t kRecords = 0x12d9, kRecordSize = 0x20;
 +constexpr int kMaxCourse = 154;
@@ -535,7 +536,8 @@ index 0000000..fd8f06b
 +    for (int c = 1; c <= kMaxCourse; ++c) {
 +        const uint8_t* r = d.data() + kRecords + (c - 1) * kRecordSize;
 +        const int64_t base = g_loc_base + c * g_loc_stride;
-+        if (r[0] & 8) found.push_back(base + 0);
++        const bool cleared = r[0] & 2;
++        if (cleared) found.push_back(base + 0);
 +        float pole;
 +        std::memcpy(&pole, r + 8, 4);
 +        if (pole >= 0.999f) found.push_back(base + 1);
@@ -544,7 +546,7 @@ index 0000000..fd8f06b
 +        std::memcpy(&stars, r + 0x14, 4);
 +        for (int n = 0; n < 32; ++n)
 +            if (stars >> n & 1) found.push_back(base + 8 + n);
-+        if (c == kGoalCourse[g_goal & 1] && (r[0] & 8)) goal = true;
++        if (c == kGoalCourse[g_goal & 1] && cleared) goal = true;
 +    }
 +    for (int64_t id : found)
 +        if (g_slot_locations.count(id)) check_location(id);

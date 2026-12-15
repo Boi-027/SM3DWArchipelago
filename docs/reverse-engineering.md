@@ -14,7 +14,7 @@ Game code 1.2.2 (`data/game/build-id.txt`). Offsets are main-module relative; `t
 - Title screen: `tools/ap_title_mod.py` (TitleLogo.szs, RCS_TopMenu.szs and RCS_TopMenu.msbt, into `data/mods/Archipelago`).
 
 ## Checks (from the save, `../save-mapping/MAP.md`)
-Course record `0x12d9 + (id - 1) * 0x20`: +0 state (bit 3 cleared), +2 stamp, +8 best pole height (float, 1 = top),
+Course record `0x12d9 + (id - 1) * 0x20`: +0 state (bit 0 open, bit 1 cleared, bits 3-7 seem to be the character who cleared it), +2 stamp, +8 best pole height (float, 1 = top),
 +0x14 green star bits. CRC32 of bytes 4.. at offset 0. Checkpoint flags are not saved: 3D World's flag (receiveMsg 0x1f4910) calls 0x443750 from 0x1f4c84 only on
 a touch (in HOOKABLE, hooked for that caller), sending course * stride + 3. Tested on Super Bell Hill.
 (0x2b73e0 / 0x41eeb0 is Bowser's Fury's flag, not called in 3D World courses.)

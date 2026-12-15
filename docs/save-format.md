@@ -4,7 +4,7 @@ Course record: `0x12d9 + (course_id - 1) * 0x20` (course ids from StageList.byml
 
 | offset | what | seen |
 |---|---|---|
-| +0x00 | state: 0 locked, 0x01 open, 0x0b cleared | SBH 00->0b on first clear; Koopa Cave 00->01 (opened) then 0b |
+| +0x00 | state bits: 0 open, 1 cleared, 3-7 seem to be the character who cleared it (0x0b = cleared as Mario) | SBH 00->0b on first clear; Koopa Cave 00->01 (opened) then 0b |
 | +0x02 | stamp collected | Mount Beanpole stamp-only run: 01 |
 | +0x08 | float, best goal pole height (1.0 = top) | 0.228 low grab, then 1.0 |
 | +0x0c | best time / score (u32?) | changes each better run |
