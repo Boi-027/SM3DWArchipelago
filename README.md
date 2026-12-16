@@ -26,7 +26,8 @@ whole Archipelago client is built into the game: connect from the **F1** menu, w
 ## Contents
 - [Features](#features)
 - [What you need](#what-you-need)
-- [Install](#install)
+- [Install with the launcher](#install-with-the-launcher)
+- [Install by hand](#install-by-hand)
 - [Play](#play)
 - [Options](#options)
 - [Building from source](#building-from-source)
@@ -81,8 +82,9 @@ game has.
 
 | | |
 |---|---|
-| **Game** | Your own dump of *Super Mario 3D World + Bowser's Fury*, game version **1.2.2** |
-| **Super3D** | The normal release (**0.7.0**), with your game files set up in it |
+| **Game** | Your own dump of *Super Mario 3D World + Bowser's Fury*, version **1.2.2**, as extracted `exefs` and `romfs` folders |
+| **Super3D** | Nothing to do: the launcher downloads the version this is made for (**0.7.0**; newer ones don't fit yet) |
+| **PC** | Windows 10 or 11, and about 10 GB free while it sets up |
 | **Archipelago** | **0.6.8** or later, to generate seeds and host |
 
 > [!IMPORTANT]
@@ -91,15 +93,36 @@ game has.
 
 ---
 
-## Install
+## Install with the launcher
 
-1. **The apworld.** Copy [`sm3dw.apworld`](sm3dw.apworld) into Archipelago's `custom_worlds` folder (or double-click
-   it). Then **Generate Template Options** in the Archipelago Launcher gives you a YAML to fill in.
+<img src="docs/images/launcher.png" alt="The launcher, laid out like Super3D's own: folders, the five steps, and Set up" width="720">
+
+1. Download **`SM3DW.AP.Launcher.exe`** from the [latest release](../../releases/latest), put it in a folder of its own
+   and start it. (Windows may say it doesn't know the program, as it isn't signed: **More info** &rsaquo; **Run anyway**.)
+2. Click **Game dump** and pick the folder that holds your `exefs` and `romfs`.
+3. Press **Set up**. The first time takes about 20 minutes. It
+   - downloads Super3D 0.7.0 from [its own releases](https://github.com/vfjoo888/Super3D/releases) and checks it against
+     its SHA-256,
+   - puts the Archipelago build of `Super3D.exe` in (the original is kept as `Super3D.original.exe`),
+   - builds the game from your own files, with Super3D's own setup tool,
+   - builds the title screen,
+   - installs `sm3dw.apworld` into Archipelago, if it's on this PC.
+4. On the **Play** page, fill in the server and your slot name and press **Play**.
+
+**Already have Super3D 0.7.0?** Click **Super3D** and pick its folder: your save and game files stay. The launcher turns
+Super3D's own update check off there, because an update would replace the Archipelago build. **Options** &rsaquo; **Restore
+the original Super3D** undoes all of it.
+
+---
+
+## Install by hand
+
+1. **The apworld.** Copy [`sm3dw.apworld`](sm3dw.apworld) into Archipelago's `custom_worlds` folder (or double-click it).
 2. **The game side.** Build `Super3D.exe` with [the patch](#building-from-source) and put it over the one in your
-   Super3D folder (keep the original, say as `Super3D.original.exe`).
-3. **The game code.** The patch also changes Super3D's recompiler (`recomp/emit.py`): copy it over
-   `game-build/recomp/emit.py` in your Super3D folder and build the game code again (`gamebuild.py build --force`,
-   a few minutes). Without that, everything works except the character locks and checkpoint flags.
+   Super3D 0.7.0 folder (keep the original, say as `Super3D.original.exe`).
+3. **The game code.** The patch also changes Super3D's recompiler: copy `recomp/emit.py` over
+   `game-build/recomp/emit.py` in your Super3D folder, then set the game up in Super3D's launcher (it rebuilds the game
+   code). Without that, everything works except the character locks and checkpoint flags.
 4. **The title screen** (optional). With Python 3.12, `pip install oead Pillow`, then
    ```sh
    python tools/ap_title_mod.py "<your dump>/romfs" "<your Super3D folder>/data" "<Archipelago folder>/data/icon.png"
@@ -114,7 +137,8 @@ game has.
 
 ## Play
 
-1. Generate a seed with a YAML for **Super Mario 3D World** (see [Options](#options)) and host it.
+1. In the Archipelago Launcher, **Generate Template Options** gives you a YAML for **Super Mario 3D World** (see
+   [Options](#options)). Generate a seed with it and host it.
 2. Start the game on a **new save file**.
 3. Press **F1**, open **Archipelago**, enter the server (`archipelago.gg:38281`), slot name and password, and press
    **Connect**.
@@ -181,7 +205,8 @@ then build as [Super3D's README](https://github.com/vfjoo888/Super3D#building-fr
 | `runtime/src/overlay/*` | The Archipelago tab and the message feed |
 | `recomp/emit.py` | Three functions the hooks replace always go through the call table |
 
-The apworld's source is in [`worlds/sm3dw`](worlds/sm3dw); zip the `sm3dw` folder as `sm3dw.apworld`.
+The apworld's source is in [`worlds/sm3dw`](worlds/sm3dw); zip the `sm3dw` folder as `sm3dw.apworld`. The launcher is in
+[`launcher/`](launcher): `python launcher/build_launcher.py <Super3D source>` (PyInstaller, Pillow, oead) makes the exe.
 How the game side works (addresses, the save format, what was tried) is in [`docs/`](docs/reverse-engineering.md),
 and [`tools/`](tools) has the helpers used to find it: `ap_xref.py` (strings, callers, disassembly of the game code),
 `ap_save_watch.py` (shows what changes in the save as you play) and `ap_title_mod.py` (the title screen).
