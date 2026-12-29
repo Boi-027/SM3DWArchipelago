@@ -137,4 +137,11 @@ with tempfile.TemporaryDirectory() as t:
 
     L.write_connection(cfg, " archipelago.gg:1\n", "Boi SM3DW")
     assert L.read_connection(cfg) == ("archipelago.gg:1", "Boi SM3DW")
+# a folder Super3D can't run from is refused before anything is put there
+with tempfile.TemporaryDirectory() as t:
+    cfg = {"folder": f"{t}/Spiele \u00e9/S3D", "dump": "", "archipelago": ""}
+    assert L.status(cfg)[0][2] == "bad" and not L.ready(L.status(cfg))
+    for how in ("", "repair"):
+        fails(L.Setup(cfg, lambda *a: None, how).run, "accented")
+    assert not os.path.exists(cfg["folder"])
 print("ok")

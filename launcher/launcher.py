@@ -21,7 +21,7 @@ import traceback
 import urllib.request
 import zipfile
 
-VERSION = "0.1.1"
+VERSION = "0.1.2"
 REPO = "Boi-027/SM3DWArchipelago"
 # The Super3D release the Archipelago build is made from. Another version's game code and program don't fit it.
 S3D_VERSION = "0.7.0"
@@ -185,7 +185,11 @@ def status(cfg):
     """[(key, name, state, text)], state: ok / todo / bad / off"""
     ver, out = folder_version(cfg), []
     have = ver == S3D_VERSION
-    if have:
+    if not cfg["folder"].isascii():  # (0.7.0 and 0.8.0 don't find their own files there)
+        out.append(("super3d", "Super3D", "bad", "Super3D can't run from a folder with accented letters in its path. Choose "
+                    "another one, such as C:\\Games\\Super3D"))
+        have = False
+    elif have:
         out.append(("super3d", "Super3D", "ok", f"Version {ver}"))
     elif ver:
         out.append(("super3d", "Super3D", "bad", f"That's version {ver}, and this needs {S3D_VERSION}. Options, "
@@ -295,7 +299,7 @@ class Setup:
         self.report(0, "Checking what's there")
         steps = {s[0]: s for s in status(cfg)}
         for s in steps.values():
-            if s[2] == "bad" and not (self.redo and s[0] == "super3d"):
+            if s[2] == "bad" and not (self.redo and s[0] == "super3d" and cfg["folder"].isascii()):
                 raise SetupError(f"{s[1]}: {s[3]}.")
         if running(cfg):
             raise SetupError("Close Super3D first: its files can't be changed while it runs.")

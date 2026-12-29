@@ -45,7 +45,7 @@ play. The server and slot are remembered; the password never is.
 
 ### Checks as you play
 Course clears, green stars, stamps and goal pole tops are read straight from the game's save as it's written. Every
-time you connect, the whole save is checked against the server and whatever it doesn't have is sent; the Archipelago tab
+time you connect, the save file you're playing (File 1 to 4) is checked against the server and whatever it doesn't have is sent; the Archipelago tab
 says how many. **Checkpoint flags**, which the game never saves, go out the moment you touch one, or are kept until you
 connect. Anything the server doesn't confirm is sent again.
 
@@ -99,7 +99,7 @@ game has.
 <img src="docs/images/launcher.png" alt="The launcher, laid out like Super3D's own: folders, the five steps, and Set up" width="720">
 
 1. Download **`SM3DW.AP.Launcher.exe`** from the [latest release](../../releases/latest), put it in a folder of its own
-   and start it. (Windows may say it doesn't know the program, as it isn't signed: **More info** &rsaquo; **Run anyway**.)
+   (one without accented letters in its path: Super3D can't run from those) and start it. (Windows may say it doesn't know the program, as it isn't signed: **More info** &rsaquo; **Run anyway**.)
 2. Click **Game dump** and pick the folder that holds your `exefs` and `romfs`.
 3. Press **Set up**. The first time takes about 20 minutes. It
    - downloads Super3D 0.7.0 from [its own releases](https://github.com/vfjoo888/Super3D/releases) and checks it against

@@ -11,7 +11,7 @@ index c60796a..92b5aca 100644
      runtime/src/profile_image.cpp
      runtime/src/hle_ro.cpp
 diff --git a/games/super3d/game.cpp b/games/super3d/game.cpp
-index 089a181..4c5a083 100644
+index 089a181..78ee02b 100644
 --- a/games/super3d/game.cpp
 +++ b/games/super3d/game.cpp
 @@ -1,4 +1,4 @@
@@ -28,7 +28,7 @@ index 089a181..4c5a083 100644
  #include "overlay/overlay.h"
  #include "platform.h"
  
-@@ -1177,7 +1178,89 @@ void hook_get_green_star_num(CPU& c) {
+@@ -1177,7 +1178,106 @@ void hook_get_green_star_num(CPU& c) {
      if (g_orig_get_green_star_num) g_orig_get_green_star_num(c);
  }
  
@@ -40,6 +40,21 @@ index 089a181..4c5a083 100644
 +// The game's own GreenStarLock (StageInfo +0x10) is only checked by the star-gate blocks on the map, not on entry.
 +uint64_t g_game_data = 0;
 +std::vector<int8_t> g_course_world;  // course id -> world index, read once from the stage list
++
++// Which save file is played: the save manager (game data +8) has the four files' game data at +0x18 and the played one's
++// at +0x20. Only asked while playing (from the lives counter): at the title screen it says File 1 until one is loaded.
++void note_save_file() {
++    static uint64_t noted = 0;
++    const uint64_t holder = g_game_data ? ld<uint64_t>(g_game_data + 8) : 0;
++    const uint64_t files = holder ? ld<uint64_t>(holder + 0x18) : 0, played = holder ? ld<uint64_t>(holder + 0x20) : 0;
++    if (!files || !played || played == noted) return;
++    for (int i = 0; i < 4; ++i)
++        if (ld<uint64_t>(files + uint64_t(i) * 8) == played) {
++            noted = g_game_data = played;
++            archipelago::set_save_file(i);
++            log("archipelago: playing save file %d", i + 1);
++        }
++}
 +
 +int course_world(int course) {
 +    if (g_course_world.empty() && g_game_data) {
@@ -110,7 +125,9 @@ index 089a181..4c5a083 100644
 +}
 +
  void hook_calc_total_green_star_num(CPU& c) {
-+    g_game_data = c.x[0];
++    // It is also asked about files not being played (their star counts at the title): the played one's data is kept.
++    const uint64_t holder = ld<uint64_t>(c.x[0] + 8), played = holder ? ld<uint64_t>(holder + 0x20) : 0;
++    g_game_data = played ? played : c.x[0];
 +    if (const int ap = archipelago::green_star_items(); ap >= 0) {  // Archipelago: gates count Green Star items
 +        c.x[0] = uint64_t(ap);
 +        return;
@@ -118,7 +135,7 @@ index 089a181..4c5a083 100644
      if (overlay::cheat_max_green_stars()) {
          c.x[0] = 380;
          return;
-@@ -1656,19 +1739,44 @@ void hook_player_actor_movement(CPU& c) {
+@@ -1656,19 +1756,45 @@ void hook_player_actor_movement(CPU& c) {
      g_orig_player_actor_movement(c);
  }
  
@@ -166,10 +183,11 @@ index 089a181..4c5a083 100644
  
  void hook_player_data_get_life(CPU& c) {
 +    if (c.x[0]) g_player_data = c.x[0];
++    note_save_file();
      if (overlay::cheat_999_lives()) {
          const uint64_t self = c.x[0];
          if (self) {
-@@ -1682,6 +1790,7 @@ void hook_player_data_get_life(CPU& c) {
+@@ -1682,6 +1808,7 @@ void hook_player_data_get_life(CPU& c) {
  }
  
  void hook_player_data_add_life(CPU& c) {
@@ -177,7 +195,7 @@ index 089a181..4c5a083 100644
      if (overlay::cheat_999_lives()) {
          const uint64_t self = c.x[0];
          if (self) {
-@@ -1820,6 +1929,17 @@ void install_high_fps_hooks() {
+@@ -1820,6 +1947,17 @@ void install_high_fps_hooks() {
          install_hook(lm, g_off->player_data_get_life, &hook_player_data_get_life, g_orig_player_data_get_life);
      const bool ok_lf2 =
          install_hook(lm, g_off->player_data_add_life, &hook_player_data_add_life, g_orig_player_data_add_life);
@@ -223,10 +241,10 @@ index 61030bc..adcf9c1 100644
          import os
 diff --git a/runtime/src/archipelago.cpp b/runtime/src/archipelago.cpp
 new file mode 100644
-index 0000000..9886049
+index 0000000..0226e1b
 --- /dev/null
 +++ b/runtime/src/archipelago.cpp
-@@ -0,0 +1,919 @@
+@@ -0,0 +1,931 @@
 +// Archipelago client: WinHTTP WebSocket on a worker thread, a small JSON reader, and the menu tab / in-game feed.
 +// Protocol: github.com/ArchipelagoMW/Archipelago/blob/main/docs/network%20protocol.md
 +#include "archipelago.h"
@@ -433,21 +451,24 @@ index 0000000..9886049
 +    add_line({{text, colour}});
 +}
 +
-+std::string ini_path() { return plat::data_root() + "/archipelago.ini"; }
++std::filesystem::path data_path(const char* file = "") {  // (the root is UTF-8: a plain string would lose accents)
++    const std::string root = plat::data_root();
++    return std::filesystem::path(std::u8string(root.begin(), root.end())) / file;
++}
 +void load_ini() {  // (g_mu held) the last server and slot; the password is not kept
 +    if (g_loaded) return;
 +    g_loaded = true;
-+    std::ifstream f(ini_path());
++    std::ifstream f(data_path("archipelago.ini"));
 +    for (std::string l; std::getline(f, l);) {
 +        if (l.rfind("server=", 0) == 0) g_server = l.substr(7);
 +        else if (l.rfind("slot=", 0) == 0) g_slot_name = l.substr(5);
 +    }
-+    std::ifstream flags(ini_path() + ".flags");
++    std::ifstream flags(data_path("archipelago.ini.flags"));
 +    std::string seed;
 +    for (int64_t id; flags >> seed >> id;) g_flags.insert({seed, id});
 +}
 +int load_applied(const std::string& seed) {  // (g_mu held)
-+    std::ifstream f(ini_path() + ".applied");
++    std::ifstream f(data_path("archipelago.ini.applied"));
 +    std::string s;
 +    int n = -1;
 +    while (f >> s >> n)
@@ -457,17 +478,17 @@ index 0000000..9886049
 +void save_applied() {  // (g_mu held) one line per seed played
 +    std::map<std::string, int> all;
 +    {
-+        std::ifstream f(ini_path() + ".applied");
++        std::ifstream f(data_path("archipelago.ini.applied"));
 +        std::string s;
 +        int n;
 +        while (f >> s >> n) all[s] = n;
 +    }
 +    all[g_seed] = g_applied;
-+    std::ofstream f(ini_path() + ".applied", std::ios::trunc);
++    std::ofstream f(data_path("archipelago.ini.applied"), std::ios::trunc);
 +    for (auto& [s, n] : all) f << s << " " << n << "\n";
 +}
 +void save_flags() {  // (g_mu held)
-+    std::ofstream f(ini_path() + ".flags", std::ios::trunc);
++    std::ofstream f(data_path("archipelago.ini.flags"), std::ios::trunc);
 +    for (auto& [seed, id] : g_flags) f << seed << " " << id << "\n";
 +}
 +void confirm(const Json& ids) {  // (g_mu held) the server has these
@@ -477,7 +498,7 @@ index 0000000..9886049
 +    }
 +}
 +void save_ini() {  // (g_mu held)
-+    std::ofstream f(ini_path(), std::ios::trunc);
++    std::ofstream f(data_path("archipelago.ini"), std::ios::trunc);
 +    f << "server=" << g_server << "\nslot=" << g_slot_name << "\n";
 +}
 +
@@ -541,7 +562,10 @@ index 0000000..9886049
 +// Checks from the save (save-mapping/MAP.md): course record at 0x12d9 + (id - 1) * 0x20: +0 state (bit 1: cleared, as the
 +// game's own 0x40e530 reads it; bits 3-7 seem to be who cleared it),
 +// +2 stamp, +8 best goal pole height (float, 1 = top), +0x14 green star bits. The game writes the file on its saves.
-+constexpr size_t kRecords = 0x12d9, kRecordSize = 0x20;
++// The save holds four files (File 1, 2...), kFileSize apart; the game says which one is played (set_save_file).
++constexpr size_t kRecords = 0x12d9, kRecordSize = 0x20, kFileSize = 0x1694;
++constexpr int kFiles = 4;
++std::atomic<int> g_file{-1};  // the file being played, -1 until one is loaded (at the title screen)
 +constexpr int kMaxCourse = 154;
 +constexpr int kGoalCourse[2] = {114, 151};  // The Great Tower of Bowser Land, Champion's Road
 +
@@ -555,15 +579,15 @@ index 0000000..9886049
 +}
 +
 +// false: not a whole save (missing, or being written: its CRC32 of bytes 4.. is at 0)
-+bool scan_save(const std::filesystem::path& path, std::vector<int64_t>& found, bool& goal) {
++bool scan_save(const std::filesystem::path& path, int file, std::vector<int64_t>& found, bool& goal) {
 +    std::ifstream f(path, std::ios::binary);
 +    std::vector<uint8_t> d((std::istreambuf_iterator<char>(f)), {});
-+    if (d.size() < kRecords + kMaxCourse * kRecordSize) return false;
++    if (d.size() < kRecords + (kFiles - 1) * kFileSize + kMaxCourse * kRecordSize) return false;
 +    uint32_t crc;
 +    std::memcpy(&crc, d.data(), 4);
 +    if (crc != crc32(d.data() + 4, d.size() - 4)) return false;
 +    for (int c = 1; c <= kMaxCourse; ++c) {
-+        const uint8_t* r = d.data() + kRecords + (c - 1) * kRecordSize;
++        const uint8_t* r = d.data() + kRecords + file * kFileSize + (c - 1) * kRecordSize;
 +        const int64_t base = g_loc_base + c * g_loc_stride;
 +        const bool cleared = r[0] & 2;
 +        if (cleared) found.push_back(base + 0);
@@ -592,16 +616,17 @@ index 0000000..9886049
 +// While connected: looks at the save each second and reads it when it changed (on connecting: always, so what was done
 +// offline goes out too), and sends what the server hasn't confirmed again every 10 s.
 +void scan_loop() {
-+    const auto path = profiles::save_path(plat::data_root(), profiles::current()) / "GameData.bin";
++    const auto path = profiles::save_path(data_path(), profiles::current()) / "GameData.bin";
 +    std::filesystem::file_time_type seen{};
-+    bool goal_sent = false, told = false;
++    bool goal_sent = false;
++    int read = -1;  // the file `seen` is about
 +    for (int tick = 1; g_state == State::Connected && !g_stop; ++tick) {
 +        std::error_code ec;
 +        const auto t = std::filesystem::last_write_time(path, ec);
 +        std::vector<int64_t> found;
 +        bool goal = false, fresh = false;
-+        if (!ec && t != seen && scan_save(path, found, goal)) {
-+            seen = t;
++        const int file = g_file;
++        if (!ec && file >= 0 && (t != seen || file != read) && scan_save(path, file, found, goal)) {
 +            std::lock_guard lk(g_mu);
 +            size_t done = 0, missing = 0;
 +            for (int64_t id : found) {
@@ -611,11 +636,11 @@ index 0000000..9886049
 +                ++missing;
 +                fresh |= g_waiting.insert(id).second;
 +            }
-+            if (!told)
-+                add_text("Your save has " + std::to_string(done) + " checks done" +
++            if (file != read)
++                add_text("File " + std::to_string(file + 1) + " of your save has " + std::to_string(done) + " checks done" +
 +                             (missing ? ": sending " + std::to_string(missing) + " the server didn't have."
 +                                      : ". The server has them all."), kSys);
-+            told = true;
++            seen = t, read = file;
 +        }
 +        if (fresh || tick % 10 == 0) send_waiting();
 +        if (goal && !goal_sent) goal_complete(), goal_sent = true;
@@ -737,6 +762,7 @@ index 0000000..9886049
 +        if (g_death_link) add_text("DeathLink is on.", kTrap);
 +        if (g_trap_link) add_text("TrapLink is on.", kTrap);
 +        add_text("Connected as " + g_slot_name + ".", kLoc);
++        if (g_file < 0) add_text("Load your save file: the checks it has done are sent then.", kSys);
 +        ui::notify("Archipelago: connected");
 +        lk.unlock();
 +        send_waiting();
@@ -923,6 +949,10 @@ index 0000000..9886049
 +void say(const std::string& text) {
 +    if (text.empty()) return;
 +    if (g_state == State::Connected) send_raw("[{\"cmd\":\"Say\",\"text\":" + quote(text) + "}]");
++}
++
++void set_save_file(int file) {
++    if (file >= 0 && file < kFiles) g_file = file;
 +}
 +
 +void check_course_location(int course, int kind) {
@@ -1148,10 +1178,10 @@ index 0000000..9886049
 +}  // namespace nx::archipelago
 diff --git a/runtime/src/archipelago.h b/runtime/src/archipelago.h
 new file mode 100644
-index 0000000..20ebb28
+index 0000000..f4d7d8f
 --- /dev/null
 +++ b/runtime/src/archipelago.h
-@@ -0,0 +1,51 @@
+@@ -0,0 +1,52 @@
 +// Archipelago multiworld client (archipelago.gg protocol over a WebSocket), drawn as the menu's "Archipelago" tab.
 +// The game side reports checks with check_course_location() and takes received items with next_item().
 +#pragma once
@@ -1171,6 +1201,7 @@ index 0000000..20ebb28
 +void say(const std::string& text);         // chat, or a server command such as "!hint"
 +// A check the game's save doesn't keep (checkpoint flags): sent now, or on connecting (kept in a file until then).
 +void check_course_location(int course, int kind);
++void set_save_file(int file);  // the save file being played (0: File 1): its checks are the ones read from the save
 +void goal_complete();                      // StatusUpdate: CLIENT_GOAL
 +
 +struct Item {

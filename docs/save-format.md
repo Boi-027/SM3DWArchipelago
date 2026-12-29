@@ -1,6 +1,8 @@
 # GameData.bin map (from save-mapping/changes.log)
 
-Course record: `0x12d9 + (course_id - 1) * 0x20` (course ids from StageList.byml; Super Bell Hill = 1).
+Four save files (File 1-4), 0x1694 bytes apart; the last one played is the u32 at 0x20 (0 = File 1).
+
+Course record: `0x12d9 + file * 0x1694 + (course_id - 1) * 0x20` (course ids from StageList.byml; Super Bell Hill = 1).
 
 | offset | what | seen |
 |---|---|---|
