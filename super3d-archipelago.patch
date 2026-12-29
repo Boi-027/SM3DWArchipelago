@@ -223,10 +223,10 @@ index 61030bc..adcf9c1 100644
          import os
 diff --git a/runtime/src/archipelago.cpp b/runtime/src/archipelago.cpp
 new file mode 100644
-index 0000000..8577f0d
+index 0000000..9886049
 --- /dev/null
 +++ b/runtime/src/archipelago.cpp
-@@ -0,0 +1,869 @@
+@@ -0,0 +1,919 @@
 +// Archipelago client: WinHTTP WebSocket on a worker thread, a small JSON reader, and the menu tab / in-game feed.
 +// Protocol: github.com/ArchipelagoMW/Archipelago/blob/main/docs/network%20protocol.md
 +#include "archipelago.h"
@@ -252,6 +252,7 @@ index 0000000..8577f0d
 +#include "imgui.h"
 +#include "overlay/overlay_ui.h"
 +#include "platform.h"
++#include "user_profiles.h"
 +
 +#if defined(_WIN32)
 +#include <windows.h>
@@ -387,7 +388,10 @@ index 0000000..8577f0d
 +std::deque<Line> g_log;
 +std::vector<Item> g_items;          // everything received, in the server's order
 +std::set<int64_t> g_checked;        // locations the server knows we checked
-+std::vector<int64_t> g_pending;     // checked here, not yet sent
++std::set<int64_t> g_waiting;        // done here, not confirmed by the server yet: sent again until it is
++// Checkpoint flags touched and not confirmed yet, kept in a file (the game doesn't save them): {seed, location};
++// seed "-": touched before connecting to any room, so it goes to the next one connected to.
++std::set<std::pair<std::string, int64_t>> g_flags;
 +int g_slot = -1, g_team = 0;
 +std::map<int, std::string> g_player_names, g_player_games;
 +std::map<std::string, std::map<int64_t, std::string>> g_item_names, g_location_names;  // per game
@@ -438,6 +442,9 @@ index 0000000..8577f0d
 +        if (l.rfind("server=", 0) == 0) g_server = l.substr(7);
 +        else if (l.rfind("slot=", 0) == 0) g_slot_name = l.substr(5);
 +    }
++    std::ifstream flags(ini_path() + ".flags");
++    std::string seed;
++    for (int64_t id; flags >> seed >> id;) g_flags.insert({seed, id});
 +}
 +int load_applied(const std::string& seed) {  // (g_mu held)
 +    std::ifstream f(ini_path() + ".applied");
@@ -458,6 +465,16 @@ index 0000000..8577f0d
 +    all[g_seed] = g_applied;
 +    std::ofstream f(ini_path() + ".applied", std::ios::trunc);
 +    for (auto& [s, n] : all) f << s << " " << n << "\n";
++}
++void save_flags() {  // (g_mu held)
++    std::ofstream f(ini_path() + ".flags", std::ios::trunc);
++    for (auto& [seed, id] : g_flags) f << seed << " " << id << "\n";
++}
++void confirm(const Json& ids) {  // (g_mu held) the server has these
++    for (const Json& id : ids.a) {
++        g_checked.insert(id.i()), g_waiting.erase(id.i());
++        if (g_flags.erase({g_seed, id.i()})) save_flags();
++    }
 +}
 +void save_ini() {  // (g_mu held)
 +    std::ofstream f(ini_path(), std::ios::trunc);
@@ -528,11 +545,23 @@ index 0000000..8577f0d
 +constexpr int kMaxCourse = 154;
 +constexpr int kGoalCourse[2] = {114, 151};  // The Great Tower of Bowser Land, Champion's Road
 +
-+void scan_save(const std::string& path, bool& goal) {
++uint32_t crc32(const uint8_t* p, size_t n) {
++    uint32_t c = ~0u;
++    for (size_t i = 0; i < n; ++i) {
++        c ^= p[i];
++        for (int k = 0; k < 8; ++k) c = c >> 1 ^ (0xedb88320u & (0u - (c & 1)));
++    }
++    return ~c;
++}
++
++// false: not a whole save (missing, or being written: its CRC32 of bytes 4.. is at 0)
++bool scan_save(const std::filesystem::path& path, std::vector<int64_t>& found, bool& goal) {
 +    std::ifstream f(path, std::ios::binary);
 +    std::vector<uint8_t> d((std::istreambuf_iterator<char>(f)), {});
-+    if (d.size() < kRecords + kMaxCourse * kRecordSize) return;
-+    std::vector<int64_t> found;
++    if (d.size() < kRecords + kMaxCourse * kRecordSize) return false;
++    uint32_t crc;
++    std::memcpy(&crc, d.data(), 4);
++    if (crc != crc32(d.data() + 4, d.size() - 4)) return false;
 +    for (int c = 1; c <= kMaxCourse; ++c) {
 +        const uint8_t* r = d.data() + kRecords + (c - 1) * kRecordSize;
 +        const int64_t base = g_loc_base + c * g_loc_stride;
@@ -548,24 +577,48 @@ index 0000000..8577f0d
 +            if (stars >> n & 1) found.push_back(base + 8 + n);
 +        if (c == kGoalCourse[g_goal & 1] && cleared) goal = true;
 +    }
-+    for (int64_t id : found)
-+        if (g_slot_locations.count(id)) check_location(id);
++    return true;
 +}
 +
-+void scan_loop() {  // while connected: look at the save each second, read it when it changed
-+    const std::string path = plat::data_root() + "/user/save/GameData.bin";
++void send_waiting() {
++    std::string ids;
++    {
++        std::lock_guard lk(g_mu);
++        for (int64_t id : g_waiting) ids += (ids.empty() ? "" : ",") + std::to_string(id);
++    }
++    if (!ids.empty()) send_raw("[{\"cmd\":\"LocationChecks\",\"locations\":[" + ids + "]}]");
++}
++
++// While connected: looks at the save each second and reads it when it changed (on connecting: always, so what was done
++// offline goes out too), and sends what the server hasn't confirmed again every 10 s.
++void scan_loop() {
++    const auto path = profiles::save_path(plat::data_root(), profiles::current()) / "GameData.bin";
 +    std::filesystem::file_time_type seen{};
-+    bool goal_sent = false;
-+    while (g_state == State::Connected && !g_stop) {
++    bool goal_sent = false, told = false;
++    for (int tick = 1; g_state == State::Connected && !g_stop; ++tick) {
 +        std::error_code ec;
 +        const auto t = std::filesystem::last_write_time(path, ec);
-+        if (!ec && t != seen) {
++        std::vector<int64_t> found;
++        bool goal = false, fresh = false;
++        if (!ec && t != seen && scan_save(path, found, goal)) {
 +            seen = t;
-+            std::this_thread::sleep_for(std::chrono::milliseconds(300));  // let the write finish
-+            bool goal = false;
-+            scan_save(path, goal);
-+            if (goal && !goal_sent) goal_complete(), goal_sent = true;
++            std::lock_guard lk(g_mu);
++            size_t done = 0, missing = 0;
++            for (int64_t id : found) {
++                if (!g_slot_locations.count(id)) continue;
++                ++done;
++                if (g_checked.count(id)) continue;
++                ++missing;
++                fresh |= g_waiting.insert(id).second;
++            }
++            if (!told)
++                add_text("Your save has " + std::to_string(done) + " checks done" +
++                             (missing ? ": sending " + std::to_string(missing) + " the server didn't have."
++                                      : ". The server has them all."), kSys);
++            told = true;
 +        }
++        if (fresh || tick % 10 == 0) send_waiting();
++        if (goal && !goal_sent) goal_complete(), goal_sent = true;
 +        std::this_thread::sleep_for(std::chrono::seconds(1));
 +    }
 +}
@@ -606,16 +659,6 @@ index 0000000..8577f0d
 +             ",\"password\":" + quote(pass) + ",\"uuid\":" + quote(uuid) +
 +             ",\"version\":{\"major\":0,\"minor\":6,\"build\":0,\"class\":\"Version\"},"
 +             "\"items_handling\":7,\"tags\":[],\"slot_data\":true}]");
-+}
-+
-+void send_pending() {
-+    std::string ids;
-+    {
-+        std::lock_guard lk(g_mu);
-+        for (int64_t id : g_pending) ids += (ids.empty() ? "" : ",") + std::to_string(id);
-+        g_pending.clear();
-+    }
-+    if (!ids.empty()) send_raw("[{\"cmd\":\"LocationChecks\",\"locations\":[" + ids + "]}]");
 +}
 +
 +void on_print(const Json& m) {  // PrintJSON: the parts, coloured as the AP text client does
@@ -674,10 +717,15 @@ index 0000000..8577f0d
 +        g_slot = int(m["slot"].i()), g_team = int(m["team"].i());
 +        for (const Json& p : m["players"].a) g_player_names[int(p["slot"].i())] = p["alias"].s;
 +        for (const auto& [k, info] : m["slot_info"].o) g_player_games[std::atoi(k.c_str())] = info["game"].s;
-+        for (const Json& id : m["checked_locations"].a) g_checked.insert(id.i());
 +        g_slot_locations.clear();
 +        for (const char* key : {"missing_locations", "checked_locations"})
 +            for (const Json& id : m[key].a) g_slot_locations.insert(id.i());
++        for (auto it = g_flags.begin(); it != g_flags.end() && it->first == "-"; it = g_flags.erase(it))  // ("-" sorts first)
++            if (g_slot_locations.count(it->second)) g_flags.insert({g_seed, it->second});
++        for (auto& [seed, id] : g_flags)
++            if (seed == g_seed) g_waiting.insert(id);
++        save_flags();
++        confirm(m["checked_locations"]);
 +        g_goal = int(m["slot_data"]["goal"].i());
 +        if (m["slot_data"]["location_base"].i()) g_loc_base = m["slot_data"]["location_base"].i();
 +        if (m["slot_data"]["location_stride"].i()) g_loc_stride = m["slot_data"]["location_stride"].i();
@@ -691,7 +739,7 @@ index 0000000..8577f0d
 +        add_text("Connected as " + g_slot_name + ".", kLoc);
 +        ui::notify("Archipelago: connected");
 +        lk.unlock();
-+        send_pending();
++        send_waiting();
 +        send_tags();
 +        if (g_scan_thread.joinable()) g_scan_thread.join();
 +        g_scan_thread = std::thread(scan_loop);
@@ -732,7 +780,7 @@ index 0000000..8577f0d
 +        }
 +        save_applied();
 +    } else if (cmd == "RoomUpdate") {
-+        for (const Json& id : m["checked_locations"].a) g_checked.insert(id.i());
++        confirm(m["checked_locations"]);
 +        for (const Json& p : m["players"].a) g_player_names[int(p["slot"].i())] = p["alias"].s;
 +    } else if (cmd == "PrintJSON") {
 +        on_print(m);
@@ -841,7 +889,7 @@ index 0000000..8577f0d
 +        std::lock_guard lk(g_mu);
 +        g_server = server, g_slot_name = slot, g_password = password;
 +        save_ini();
-+        g_items.clear(), g_checked.clear(), g_slot = -1;
++        g_items.clear(), g_checked.clear(), g_waiting.clear(), g_slot = -1;
 +        g_traps.clear(), g_death_pending = false, g_link_kill = false, g_lives_pending = 0, g_seed_loaded = false;  // nothing carries over from another seed
 +        add_text("Connecting to " + host + ":" + std::to_string(port) + "...", kSys);
 +    }
@@ -877,17 +925,19 @@ index 0000000..8577f0d
 +    if (g_state == State::Connected) send_raw("[{\"cmd\":\"Say\",\"text\":" + quote(text) + "}]");
 +}
 +
-+void check_location(int64_t id) {
++void check_course_location(int course, int kind) {
++    const int64_t id = g_loc_base + course * g_loc_stride + kind;
 +    {
 +        std::lock_guard lk(g_mu);
-+        if (g_checked.count(id)) return;
-+        g_checked.insert(id);
-+        g_pending.push_back(id);
++        load_ini();
++        if (g_checked.count(id) || (g_state == State::Connected && !g_slot_locations.count(id))) return;
++        if (!g_flags.insert({g_seed.empty() ? "-" : g_seed, id}).second) return;
++        save_flags();
++        if (g_state != State::Connected) return;  // (sent on connecting)
++        g_waiting.insert(id);
 +    }
-+    if (g_state == State::Connected) send_pending();
++    send_waiting();
 +}
-+
-+void check_course_location(int course, int kind) { check_location(g_loc_base + course * g_loc_stride + kind); }
 +
 +void goal_complete() {
 +    if (g_state == State::Connected) send_raw("[{\"cmd\":\"StatusUpdate\",\"status\":30}]");
@@ -1098,12 +1148,12 @@ index 0000000..8577f0d
 +}  // namespace nx::archipelago
 diff --git a/runtime/src/archipelago.h b/runtime/src/archipelago.h
 new file mode 100644
-index 0000000..d889018
+index 0000000..20ebb28
 --- /dev/null
 +++ b/runtime/src/archipelago.h
 @@ -0,0 +1,51 @@
 +// Archipelago multiworld client (archipelago.gg protocol over a WebSocket), drawn as the menu's "Archipelago" tab.
-+// The game side reports checks with check_location() and takes received items with next_item().
++// The game side reports checks with check_course_location() and takes received items with next_item().
 +#pragma once
 +
 +#include <cstdint>
@@ -1119,8 +1169,8 @@ index 0000000..d889018
 +void connect(const std::string& server, const std::string& slot, const std::string& password);
 +void disconnect();
 +void say(const std::string& text);         // chat, or a server command such as "!hint"
-+void check_location(int64_t id);           // sent at once when connected, else when the connection is made
-+void check_course_location(int course, int kind);  // the slot's location base + course * stride + kind
++// A check the game's save doesn't keep (checkpoint flags): sent now, or on connecting (kept in a file until then).
++void check_course_location(int course, int kind);
 +void goal_complete();                      // StatusUpdate: CLIENT_GOAL
 +
 +struct Item {

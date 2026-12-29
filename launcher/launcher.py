@@ -21,7 +21,7 @@ import traceback
 import urllib.request
 import zipfile
 
-VERSION = "0.1.0"
+VERSION = "0.1.1"
 REPO = "Boi-027/SM3DWArchipelago"
 # The Super3D release the Archipelago build is made from. Another version's game code and program don't fit it.
 S3D_VERSION = "0.7.0"
@@ -188,8 +188,8 @@ def status(cfg):
     if have:
         out.append(("super3d", "Super3D", "ok", f"Version {ver}"))
     elif ver:
-        out.append(("super3d", "Super3D", "bad", f"That's version {ver}, and this needs {S3D_VERSION}. Choose another "
-                    "folder: it's downloaded there"))
+        out.append(("super3d", "Super3D", "bad", f"That's version {ver}, and this needs {S3D_VERSION}. Options, "
+                    "Repair puts it in and keeps your save; or choose another folder"))
     else:
         out.append(("super3d", "Super3D", "todo", f"Version {S3D_VERSION} is downloaded (141 MB)"))
     installed = have and build_installed(cfg)
@@ -249,12 +249,39 @@ def running(cfg):
     return False
 
 
+def inside(path, folder):
+    path, folder = (os.path.normcase(os.path.realpath(p)) for p in (path, folder))
+    return path == folder or path.startswith(folder + os.sep)
+
+
+def clear_game(cfg):
+    """what Super3D's setup made from the dump (all it makes again), nothing else of data/: not the save, not settings"""
+    data = data_dir(cfg)
+    state = os.path.join(data, "setup-state.txt")
+    try:
+        if os.path.exists(state):
+            os.remove(state)  # (first: cancelled after this, it is not set up)
+        for name in ("game", "analysis", "spirv", "spirv-renodx"):
+            if os.path.isdir(os.path.join(data, name)):
+                shutil.rmtree(os.path.join(data, name))
+        romfs = os.path.join(data, "extract", "romfs")
+        if os.path.isjunction(romfs) or os.path.islink(romfs):
+            os.unlink(romfs)  # (Super3D can link the dump instead of copying it: the link goes, never what it points to)
+        elif os.path.isdir(romfs):
+            shutil.rmtree(romfs)
+    except OSError as e:
+        raise SetupError(f"Couldn't clear the old game files: {e}") from e
+
+
 # ---- the setup ----
 class Setup:
-    """run() in a thread of its own; `report(fraction, what)` as it goes, cancel() stops it where it is."""
+    """run() in a thread of its own; `report(fraction, what)` as it goes, cancel() stops it where it is.
+    redo: "" does what's left; "repair" puts every program file in again, whatever Super3D version is there, and builds
+    what's missing of the game; "reinstall" builds all of the game again too. The save and settings stay in all of them."""
     SHARE = {"super3d": 0.12, "build": 0.01, "game": 0.83, "title": 0.03, "apworld": 0.01}
 
-    def __init__(self, cfg, report):
+    def __init__(self, cfg, report, redo=""):
+        self.redo = redo
         self.cfg, self.report, self.stop, self.proc, self.warnings = cfg, report, threading.Event(), None, []
 
     def cancel(self):
@@ -268,11 +295,15 @@ class Setup:
         self.report(0, "Checking what's there")
         steps = {s[0]: s for s in status(cfg)}
         for s in steps.values():
-            if s[2] == "bad":
+            if s[2] == "bad" and not (self.redo and s[0] == "super3d"):
                 raise SetupError(f"{s[1]}: {s[3]}.")
         if running(cfg):
             raise SetupError("Close Super3D first: its files can't be changed while it runs.")
-        if steps["game"][2] != "ok":
+        if self.redo == "reinstall" and inside(find_dump(cfg["dump"])[1], os.path.join(data_dir(cfg), "extract")):
+            raise SetupError("Your game dump is inside Super3D's data folder, which Reinstall clears. Move it out first.")
+        if self.redo and inside(find_dump(cfg["dump"])[0], os.path.join(cfg["folder"], "game-build")):
+            raise SetupError("Your game dump is inside Super3D's game-build folder, which this replaces. Move it out first.")
+        if steps["game"][2] != "ok" or self.redo == "reinstall":
             at = cfg["folder"]
             while not os.path.isdir(at) and os.path.dirname(at) != at:
                 at = os.path.dirname(at)
@@ -283,7 +314,7 @@ class Setup:
         for key, share in self.SHARE.items():
             if self.stop.is_set():
                 raise Cancelled
-            if steps[key][2] == "todo":
+            if steps[key][2] == "todo" or (self.redo and steps[key][2] != "off"):
                 getattr(self, "do_" + key)(lambda f, what, at=done, s=share: self.report(at + s * f, what))
             done += share
         self.report(1, "Ready to play")
@@ -306,9 +337,19 @@ class Setup:
                     say(0.7 * got / total, f"Downloading Super3D {S3D_VERSION} ({got >> 20} of {total >> 20} MB)")
             if h.hexdigest() != S3D_SHA:
                 raise SetupError("The Super3D download didn't match its checksum, so it wasn't used. Try again.")
+            # Over an install: its build kit makes way whole (a leftover of another version would count as part of it), and
+            # the kept originals are that version's. The rename fails, with nothing changed, when something there is in use.
+            kit, old = os.path.join(folder, "game-build"), os.path.join(folder, "game-build.old")
+            shutil.rmtree(old, ignore_errors=True)
+            if os.path.exists(kit):
+                os.rename(kit, old)
+            for name in ("VERSION", *(n.replace(".exe", ".original.exe") for n in EXES)):
+                with contextlib.suppress(FileNotFoundError):
+                    os.remove(os.path.join(folder, name))
             with zipfile.ZipFile(part) as z:
-                # (Super3D.exe last: its being there is what says the folder is complete)
-                names = sorted(z.infolist(), key=lambda i: i.filename == "Super3D/Super3D.exe")
+                # (these last: they are what says the folder is complete)
+                last = ("Super3D/Super3D.exe", "Super3D/VERSION")
+                names = sorted(z.infolist(), key=lambda i: last.index(i.filename) if i.filename in last else -1)
                 for n, info in enumerate(names):
                     if self.stop.is_set():
                         raise Cancelled
@@ -317,6 +358,7 @@ class Setup:
                         z.extract(info, folder)
                     if n % 50 == 0:
                         say(0.7 + 0.3 * n / len(names), "Unpacking Super3D")
+            shutil.rmtree(old, ignore_errors=True)
         except OSError as e:
             raise SetupError(f"Couldn't download or unpack Super3D: {e}") from e
         finally:
@@ -342,6 +384,9 @@ class Setup:
 
     def do_game(self, say):
         found = find_dump(self.cfg["dump"])
+        if self.redo == "reinstall":
+            say(0, "Clearing the old game files")
+            clear_game(self.cfg)
         self.proc = _run_setup(self.cfg, "setup", found)
         tail = []
         for line in self.proc.stdout:

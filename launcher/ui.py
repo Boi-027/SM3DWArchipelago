@@ -101,9 +101,9 @@ class App(tk.Tk):
             self.draw_progress()
         self.after(80, self.poll)
 
-    def set_up(self):
+    def set_up(self, redo=""):
         self.progress, self.what, self.started = 0.0, "Starting", time.time()
-        self.job = L.Setup(dict(self.cfg), lambda f, what: self.q.put(("progress", f, what)))
+        self.job = L.Setup(dict(self.cfg), lambda f, what: self.q.put(("progress", f, what)), redo)
 
         def work(job=self.job):
             try:
@@ -263,6 +263,14 @@ class App(tk.Tk):
         y = self.section(144, "Super3D")
         y = self.row(y, "Open its folder", "", lambda: os.startfile(self.cfg["folder"]),
                      "Super3D's folder. Your save is in it: data\\user\\save\\GameData.bin", enabled=have)
+        idle = have and not self.checking
+        y = self.row(y, "Repair", "A few minutes", lambda: self.redo("repair"),
+                     "For when the game won't start, or a Super3D update took Archipelago out.\n\nDownloads Super3D "
+                     f"{L.S3D_VERSION} again, replaces all of its program files, puts the Archipelago build back, and builds "
+                     "what's missing of the game.\n\nYour save and settings stay.", enabled=idle)
+        y = self.row(y, "Reinstall", "About 20 minutes", lambda: self.redo("reinstall"),
+                     "For when Repair didn't help.\n\nRepair, and everything made from your game dump is built again from "
+                     "the start.\n\nYour save, settings and mods stay.", enabled=idle)
         y = self.row(y, "Restore the original Super3D", "", self.restore,
                      "Puts Super3D's own programs, updater and title screen back. Your save and game files stay.\n\nIts "
                      "launcher will then ask to rebuild the game code.", enabled=have)
@@ -317,6 +325,13 @@ class App(tk.Tk):
             L.start(self.cfg, name)
         except OSError as e:
             messagebox.showerror("Couldn't start Super3D", str(e), parent=self)
+
+    def redo(self, how):
+        ver = L.folder_version(self.cfg)
+        swap = f"\n\nSuper3D {ver} there is replaced by {L.S3D_VERSION}." if ver not in ("", "unknown", L.S3D_VERSION) else ""
+        if messagebox.askyesno(how.capitalize(), f"{how.capitalize()} Super3D in this folder?\n\n{self.cfg['folder']}{swap}"
+                               "\n\nYour save and settings stay.", parent=self):
+            self.set_up(how)
 
     def restore(self):
         if not messagebox.askyesno("Restore Super3D", "Take the Archipelago build out and put Super3D's original programs "

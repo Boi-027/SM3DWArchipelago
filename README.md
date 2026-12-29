@@ -44,9 +44,10 @@ talk to everyone or type `!hint`. With the menu closed, the latest messages fade
 play. The server and slot are remembered; the password never is.
 
 ### Checks as you play
-Course clears, green stars, stamps and goal pole tops are read straight from the game's save as it's written, so
-connecting sends everything your save already has: you can't lose a check by playing offline. **Checkpoint flags**,
-which the game never saves, go out the moment you touch one.
+Course clears, green stars, stamps and goal pole tops are read straight from the game's save as it's written. Every
+time you connect, the whole save is checked against the server and whatever it doesn't have is sent; the Archipelago tab
+says how many. **Checkpoint flags**, which the game never saves, go out the moment you touch one, or are kept until you
+connect. Anything the server doesn't confirm is sent again.
 
 ### Its own title screen
 The Archipelago emblem sits in MARIO's **O**, in the logo's own colours and slant, with **ARCHIPELAGO** under the
@@ -112,6 +113,10 @@ game has.
 **Already have Super3D 0.7.0?** Click **Super3D** and pick its folder: your save and game files stay. The launcher turns
 Super3D's own update check off there, because an update would replace the Archipelago build. **Options** &rsaquo; **Restore
 the original Super3D** undoes all of it.
+
+**Something broken, or did a Super3D update take Archipelago out?** **Options** &rsaquo; **Repair** puts every program file
+in again (and 0.7.0 back over a newer version). **Reinstall** also builds the game again from your dump. Both keep your
+save and settings.
 
 ---
 
